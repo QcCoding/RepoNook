@@ -1,0 +1,207 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { defaultKeymap, history, historyKeymap, invertedEffects } from '@codemirror/commands';
+import { Compartment, EditorState } from '@codemirror/state';
+import { drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view';
+import { Check, ChevronDown, ChevronUp, Settings2 } from 'lucide-react';
+import { chooseConflictSide, conflictBlocks, conflictRanges, setConflictRanges } from '../lib/conflict-blocks';
+import type { ConflictRange, ConflictSide } from '../lib/conflict-blocks';
+import { api, asError } from '../lib/api';
+import type { ConflictFile, ConflictLayout, PerformAction } from '../types';
+
+interface Props {
+  repository: string; file: string; locked: boolean; active: boolean;
+  layout: ConflictLayout; onLayout: (layout: ConflictLayout) => void;
+  onDirty: (dirty: boolean) => void; onResolved: () => void;
+  onDiscardDraft: (action: () => void) => void;
+  onEdit?: () => void;
+  perform: PerformAction;
+}
+
+const sides = ['theirs', 'ours'] as const;
+const sideLabels = { theirs: '传入', ours: '当前' } as const;
+const lineCount = (text: string) => text.split('\n').length - Number(text.endsWith('\n'));
+
+export function ConflictEditor(props: Props) {
+  const { repository, file, active, locked, onDirty, onEdit, onDiscardDraft } = props;
+  const [conflict, setConflict] = useState<ConflictFile | null>(null);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const reload = () => onDiscardDraft(() => {
+    onDirty(false);
+    setConflict(null);
+    setError('');
+    setRevision(value => value + 1);
+  });
+
+  useEffect(() => {
+    let current = true;
+    void api.conflict(repository, file).then(value => {
+      if (current) setConflict(value);
+    }).catch((reason: unknown) => { if (current) setError(asError(reason).message); });
+    return () => { current = false; };
+  }, [repository, file, revision]);
+
+  return <section className="conflict-editor" hidden={!active} aria-label="合并编辑器">
+    {conflict ? <MergeEditor {...props} conflict={conflict} onReload={reload} />
+      : <div className="empty-state">{error ? <>
+        <h3>无法打开冲突</h3><p role="alert">{error}</p>
+        <div className="merge-controls">
+          <button disabled={locked} onClick={reload}>重新读取</button>
+          {onEdit && <button disabled={locked} onClick={onEdit}>外部编辑器</button>}
+        </div>
+      </> : <p>正在读取冲突版本…</p>}</div>}
+  </section>;
+}
+
+function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onResolved, onEdit, perform, conflict, onReload }:
+  Props & { conflict: ConflictFile; onReload: () => void }) {
+  const original = conflict.result ?? '';
+  const blocks = useMemo(() => conflictBlocks(original, conflict.markerSize).map(block => ({
+    ...block, lines: Math.max(1, lineCount(block.ours), lineCount(block.theirs)),
+  })), [original, conflict.markerSize]);
+  const initialRanges = useMemo(() => blocks.map(({ start, end }): ConflictRange =>
+    ({ from: start, to: end, choice: 'unresolved' })), [blocks]);
+  const context = useMemo(() => [...blocks.map(({ start }, index) => original.slice(blocks[index - 1]?.end ?? 0, start)),
+    original.slice(blocks.at(-1)?.end ?? 0)], [original, blocks]);
+  const [draft, setDraft] = useState({ text: original, ranges: initialRanges as readonly ConflictRange[] });
+  const [saved, setSaved] = useState(conflict);
+  const [deleted, setDeleted] = useState(conflict.result === null);
+  const [position, setPosition] = useState(0);
+  const [onlyConflicts, setOnlyConflicts] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView>(null);
+  const readOnly = useMemo(() => new Compartment(), []);
+  const sources = useRef<Partial<Record<ConflictSide, HTMLDivElement | null>>>({});
+  const result = deleted ? null : draft.text;
+  const dirty = result !== saved.result;
+  const remaining = useMemo(() => deleted ? 0 : conflictBlocks(draft.text, conflict.markerSize).length,
+    [deleted, draft.text, conflict.markerSize]);
+
+  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
+  useLayoutEffect(() => {
+    const view = new EditorView({
+      parent: host.current!,
+      doc: original,
+      extensions: [
+        EditorState.lineSeparator.of('\n'), EditorState.tabSize.of(4),
+        EditorView.contentAttributes.of({ 'aria-label': '合并结果', spellcheck: 'false' }),
+        history(), lineNumbers(), drawSelection(), keymap.of([...defaultKeymap, ...historyKeymap]),
+        conflictRanges.init(() => initialRanges),
+        invertedEffects.of(transaction => transaction.docChanged
+          ? [setConflictRanges.of(transaction.startState.field(conflictRanges))] : []),
+        readOnly.of([]),
+        EditorView.updateListener.of(({ state, docChanged, transactions }) => {
+          if (docChanged || transactions.some(transaction => transaction.effects.some(effect => effect.is(setConflictRanges)))) {
+            setDraft({ text: state.doc.toString(), ranges: state.field(conflictRanges) });
+          }
+        }),
+      ],
+    });
+    editor.current = view;
+    return () => { view.destroy(); editor.current = null; };
+  }, [original, initialRanges, readOnly]);
+  useLayoutEffect(() => {
+    editor.current?.dispatch({ effects: readOnly.reconfigure([
+      EditorState.readOnly.of(locked || deleted), EditorView.editable.of(!locked && !deleted),
+    ]) });
+  }, [locked, deleted, readOnly]);
+
+  const navigate = (index: number) => {
+    setPosition(index);
+    for (const pane of Object.values(sources.current)) {
+      const row = pane?.querySelector<HTMLElement>(`[data-conflict-index="${index}"]`);
+      if (pane && row) pane.scrollTop = row.offsetTop;
+    }
+    const from = draft.ranges[index]?.from;
+    if (from !== undefined) editor.current?.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+  };
+  const take = (side: ConflictSide, index?: number) => {
+    const view = editor.current;
+    if (!view) return;
+    if (blocks.length) {
+      const update = chooseConflictSide(blocks, original, view.state.field(conflictRanges), side, index);
+      view.dispatch({ changes: update.changes, effects: setConflictRanges.of(update.ranges) });
+      if (index !== undefined) setPosition(index);
+    } else {
+      const version = conflict[side];
+      setDeleted(version === null);
+      if (version !== null && version !== view.state.doc.toString()) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: version } });
+      }
+    }
+  };
+  const accept = () => {
+    if (locked || remaining) return;
+    void perform('接受合并', async () => {
+      const value = dirty ? await api.saveConflict(repository, file, saved.fingerprint, result) : saved;
+      setSaved({ ...value, result });
+      return api.stageConflict(repository, file, value.fingerprint);
+    }, { after: onResolved });
+  };
+
+  return <>
+    <div className="merge-toolbar">
+      <div className="merge-controls">
+        <strong className="ellipsis" title={file}>{file}</strong><span className="spacer" />
+        {onEdit && <button disabled={locked || dirty} onClick={onEdit}>外部编辑器</button>}
+        <button disabled={locked} onClick={onReload}>重新读取</button>
+        <button className="primary" disabled={locked || remaining > 0} onClick={accept}><Check size={14} />接受合并</button>
+      </div>
+      <div className="merge-controls">
+        <button className="icon-button" aria-label="上一处" title="上一处" disabled={blocks.length < 2}
+          onClick={() => navigate((position + blocks.length - 1) % blocks.length)}><ChevronUp size={16} /></button>
+        <button className="icon-button" aria-label="下一处" title="下一处" disabled={blocks.length < 2}
+          onClick={() => navigate((position + 1) % blocks.length)}><ChevronDown size={16} /></button>
+        <label className="checkbox-field"><input type="checkbox" checked={onlyConflicts} disabled={!blocks.length}
+          onChange={event => setOnlyConflicts(event.target.checked)} />仅显示冲突</label>
+        {sides.map(side => <button key={side} disabled={locked || (blocks.length > 0 && (deleted ||
+          draft.ranges.every(range => range.choice === side || range.choice === 'manual')))}
+          onClick={() => take(side)}>{blocks.length ? `全部采用${sideLabels[side]}` : `采用${sideLabels[side]}文件`}</button>)}
+        <label className="merge-layout"><Settings2 size={15} aria-hidden="true" /><select aria-label="合并编辑器布局" value={layout}
+          onChange={event => onLayout(event.target.value as ConflictLayout)}>
+          <option value="mixed">混合视图</option>
+          <option value="columns">三列视图</option>
+          <option value="stacked">堆叠视图</option>
+        </select></label>
+      </div>
+    </div>
+    <div className="merge-status" role="status">
+      {blocks.length > 0 && <span>第 {position + 1} 处 / 共 {blocks.length} 处</span>}
+      <span>剩余 {remaining} 处冲突</span>
+    </div>
+    <div className={`merge-panes merge-${layout}`}>
+      {sides.map(side => <section key={side} className={`merge-pane merge-${side}`} aria-label={sideLabels[side]}>
+        <h3>{sideLabels[side]}</h3>
+        <div className="merge-source" ref={node => { sources.current[side] = node; }} onScroll={event => {
+          if (layout === 'stacked') return;
+          const other = sources.current[side === 'ours' ? 'theirs' : 'ours'];
+          if (other && other.scrollTop !== event.currentTarget.scrollTop) other.scrollTop = event.currentTarget.scrollTop;
+        }}>
+          {blocks.length ? blocks.map((block, index) => {
+            const { choice } = draft.ranges[index];
+            const chosen = choice === side || choice === 'both';
+            return <div key={block.start}>
+              {!onlyConflicts && context[index] && <pre className="merge-context">{context[index]}</pre>}
+              <div data-conflict-index={index} className={`merge-choice${position === index ? ' active' : ''}${chosen ? ' chosen' : ''}`}>
+                <input type="checkbox" aria-label={`第 ${index + 1} 处采用${sideLabels[side]}`}
+                  title={choice === 'manual' ? '此处已手动编辑' : `采用${sideLabels[side]}`}
+                  disabled={locked || deleted || choice === 'manual'} checked={chosen} onChange={() => take(side, index)} />
+                <pre style={{ minHeight: `calc(${block.lines} * var(--merge-line-height))` }}>
+                  {block[side] || <span className="muted">删除此段</span>}
+                </pre>
+              </div>
+            </div>;
+          }) : conflict[side] === null ? <p className="merge-empty">此版本没有文件</p> : <pre className="merge-context">{conflict[side]}</pre>}
+          {blocks.length > 0 && !onlyConflicts && context.at(-1) && <pre className="merge-context">{context.at(-1)}</pre>}
+        </div>
+      </section>)}
+      <section className="merge-pane merge-result" aria-label="结果">
+        <header><h3>合并结果</h3><label className="checkbox-field">
+          <input type="checkbox" checked={deleted} disabled={locked} onChange={event => setDeleted(event.target.checked)} />删除文件
+        </label></header>
+        <div className="merge-result-code" ref={host} hidden={deleted} />
+        {deleted && <p className="merge-empty">接受合并后将删除此文件。</p>}
+      </section>
+    </div>
+  </>;
+}
