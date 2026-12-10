@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import type { ActionResult, AppError, BlameResult, BranchDeletionPreview, CommitFile, ConflictFile, CredentialInfo, DirectoryEntry, DiscardFile, FileDiff, FileSelection, GitOperation, GitSettings, GitTag, ReflogEntry, WorktreeInfo, HistoryPage, HistorySearch, IgnorePreview, PathCompletion, RelatedCommits, RemoteBranch, RemoteInput, Repository, TerminalEvent, TerminalCompletionContext } from '../types';
 import type { BranchCheckout, CheckoutOutcome } from '../types';
+import type { FileStatus } from '../types';
 
 export const desktop = isTauri();
 
@@ -33,6 +34,8 @@ export const api = {
   searchHistory: (path: string, search: HistorySearch) => command<HistoryPage>('search_history', { path, search }),
   diff: (path: string, file: FileSelection) => command<FileDiff>('get_diff', { path, file: file.path, staged: file.staged, commit: file.commit ?? null, baseline: file.baseline ?? null, original: file.originalPath ?? null }),
   directory: (path: string) => command<DirectoryEntry[]>('get_directory', { path }),
+  directoryChildren: (path: string, directory: string) => command<DirectoryEntry[]>('get_directory_children', { path, directory }),
+  changedFiles: (path: string) => command<FileStatus[]>('get_changed_files', { path }),
   readFile: (path: string, file: string) => command<FileDiff>('read_file', { path, file }),
   saveFile: (path: string, file: string, expected: string, content: string) => command<ActionResult>('save_worktree_file', { path, file, expected, content }),
   filePreview: async (path: string, file: string) => {
@@ -57,6 +60,7 @@ export const api = {
   commit: (path: string, message: string, amend: boolean, paths: string[] | null, task: GitTaskRequest) => command<ActionResult>('commit_changes', { path, message, amend, paths, ...taskArguments(task) }),
   operation: (path: string, operation: GitOperation, task?: GitTaskRequest) => command<ActionResult>(task ? 'git_task_operation' : 'git_operation', { path, operation, ...(task && taskArguments(task)) }),
   compare: (path: string, from: string, to: string) => command<FileDiff>('compare_commits', { path, from, to }),
+  compareFile: (path: string, from: string, to: string, file: string) => command<FileDiff>('compare_commits', { path, from, to, file }),
   stashDiff: (path: string, hash: string) => command<FileDiff>('get_stash_diff', { path, hash }),
   related: (path: string, hash: string) => command<RelatedCommits>('get_related_commits', { path, hash }),
   branch: (path: string, name: string, operation: 'switch' | 'create' | 'delete', remote = false) => command<ActionResult>('branch_operation', { path, name, operation, remote }),

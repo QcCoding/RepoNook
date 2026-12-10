@@ -398,6 +398,10 @@ fn upstream_counts(track: &str) -> Option<BranchSync> {
     Some(sync)
 }
 
+pub fn changed_files(path: &Path) -> AppResult<Vec<FileStatus>> {
+    changes::status(path)
+}
+
 pub fn repository(path: &Path) -> AppResult<Repository> {
     let status = run(
         path,
@@ -518,19 +522,6 @@ fn text_diff(path: &str, content: String) -> FileDiff {
     }
 }
 
-// Keep Git's ordinary hunks for navigation, even though the viewer shows all context.
-// Verify both reads describe the same change in case an external editor writes between them.
-fn diff_changes(content: &str) -> impl Iterator<Item = &str> {
-    let mut context = false;
-    content.split_terminator('\n').filter(move |line| {
-        if line.starts_with("\\ No newline") {
-            return !context;
-        }
-        context = line.starts_with(' ');
-        !context && !line.starts_with("@@ ")
-    })
-}
-
 fn limited_diff(path: &Path, args: Vec<&str>) -> AppResult<(String, bool)> {
     let no_index = args.contains(&"--no-index");
     let mut child = git_command(Some(path))
@@ -610,24 +601,19 @@ fn complete_diff(path: &Path, file: &str, args: Vec<&str>) -> AppResult<FileDiff
         );
         limited_diff(path, arguments)
     };
-    let (patch, patch_truncated) = read("--unified=3")?;
-    if patch_truncated {
-        let mut result = text_diff(file, patch);
-        result.truncated = true;
-        return Ok(result);
-    }
-    if patch.is_empty() {
-        return Ok(text_diff(file, patch));
-    }
+    // Read one snapshot: Git can align the same changes differently at different
+    // context sizes. Derive operation blocks from the exact displayed lines.
     let (content, content_truncated) = read("--unified=2147483647")?;
     if content_truncated {
-        let mut result = text_diff(file, patch);
+        let mut result = text_diff(file, read("--unified=3")?.0);
         result.truncated = true;
         return Ok(result);
     }
-    if !diff_changes(&patch).eq(diff_changes(&content)) {
-        return Err(AppError::new("读取期间文件已变化，请重新打开差异", file));
+    if content.is_empty() {
+        return Ok(text_diff(file, content));
     }
+    let patch = changes::operation_patch(&content)
+        .ok_or_else(|| AppError::new("无法解析差异块", file))?;
     let mut result = text_diff(file, content);
     result.patch = Some(patch);
     Ok(result)

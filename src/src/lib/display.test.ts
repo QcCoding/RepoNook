@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { buildGraph, changedPaths, displayDiffSections, folderName, keepLoadedHistory, parseDiff, parseDiffSections, splitDiffLines } from './display';
+import { buildGraph, changedPaths, diffFolds, displayDiffSections, folderName, keepLoadedHistory, parseDiff, parseDiffSections, splitDiffLines } from './display';
 import type { Commit, FileStatus, HistoryPage } from '../types';
 
 describe('unified diff', () => {
+  it('separates changes across one unchanged line without changing folding boundaries', () => {
+    const content = '@@ -1,5 +1,5 @@\n-old1\n-old2\n+new1\n+new2\n same\n-old4\n-old5\n+new4\n+new5\n';
+    const patch = '@@ -1,2 +1,2 @@\n-old1\n-old2\n+new1\n+new2\n@@ -4,2 +4,2 @@\n-old4\n-old5\n+new4\n+new5\n';
+    for (const operations of [undefined, content, patch]) {
+      const rows = displayDiffSections(content, operations, 'file.txt')[0].rows;
+      expect(rows.map(row => row.hunk)).toEqual([0, 0, null, 1, 1]);
+      expect(diffFolds(rows)).toEqual([]);
+    }
+    const added = displayDiffSections('@@ -0,0 +1,3 @@\n+one\n+two\n+three\n', undefined, 'new.txt')[0].rows;
+    expect(added.map(row => row.hunk)).toEqual([0, 0, 0]);
+  });
+
   it('shows all context without patch headings while retaining independent blocks for operations', () => {
     const header = 'diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n';
     const content = header + '@@ -1,20 +1,20 @@\n' + Array.from({ length: 20 }, (_, index) => index === 3 ? '-line 4\n+first\n' : index === 16 ? '-line 17\n+second\n' : ` line ${index + 1}\n`).join('');

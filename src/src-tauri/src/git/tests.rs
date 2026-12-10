@@ -555,6 +555,102 @@ fn ignore_rejects_stale_previews_and_unsafe_staged_versions_without_editing_igno
 }
 
 #[test]
+fn hunk_actions_separate_changes_across_one_unchanged_line() {
+    for operation in [HunkAction::Stage, HunkAction::Discard] {
+        for block in 0..2 {
+            let folder = fixture();
+            let path = folder.path();
+            let file = "nearby.txt";
+            add_commit(path, file, "a\nb\nmiddle\nc\nd\nbase\n");
+            let index = "a\nb\nmiddle\nc\nd\nalready staged\n";
+            fs::write(path.join(file), index).unwrap();
+            stage(path, &[file.into()], false).unwrap();
+            let working = "one\ntwo\nmiddle\nthree\nfour\nalready staged\n";
+            fs::write(path.join(file), working).unwrap();
+            let current = diff(path, file, false, None).unwrap();
+            assert_eq!(
+                current
+                    .content
+                    .lines()
+                    .filter(|line| line.starts_with("@@ "))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                current
+                    .patch
+                    .as_ref()
+                    .unwrap()
+                    .lines()
+                    .filter(|line| line.starts_with("@@ "))
+                    .count(),
+                2
+            );
+            apply_diff_hunk(path, file, &current.content, block, operation).unwrap();
+            let first = "one\ntwo\nmiddle\nc\nd\nalready staged\n";
+            let second = "a\nb\nmiddle\nthree\nfour\nalready staged\n";
+            let (expected_index, expected_worktree) = match operation {
+                HunkAction::Stage => (if block == 0 { first } else { second }, working),
+                HunkAction::Discard => (index, if block == 0 { second } else { first }),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                run(path, ["show", ":nearby.txt"], "index").unwrap().stdout,
+                expected_index.as_bytes()
+            );
+            assert_eq!(
+                fs::read_to_string(path.join(file)).unwrap(),
+                expected_worktree
+            );
+        }
+    }
+}
+
+#[test]
+fn hunk_actions_keep_three_added_lines_together_and_use_correct_delete_offsets() {
+    for operation in [HunkAction::Stage, HunkAction::Discard] {
+        let folder = fixture();
+        let path = folder.path();
+        let file = "offsets.txt";
+        let base = "anchor\nseparator\nremove1\nremove2\nend\n";
+        let working = "anchor\nadd1\nadd2\nadd3\nseparator\nend\n";
+        add_commit(path, file, base);
+        fs::write(path.join(file), working).unwrap();
+        let current = diff(path, file, false, None).unwrap();
+        assert_eq!(
+            current
+                .patch
+                .as_ref()
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("@@ "))
+                .count(),
+            2
+        );
+        apply_diff_hunk(path, file, &current.content, 1, operation).unwrap();
+        let (expected_index, expected_worktree) = match operation {
+            HunkAction::Stage => ("anchor\nseparator\nend\n", working),
+            HunkAction::Discard => (
+                base,
+                "anchor\nadd1\nadd2\nadd3\nseparator\nremove1\nremove2\nend\n",
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            run(path, ["show", ":offsets.txt"], "index").unwrap().stdout,
+            expected_index.as_bytes()
+        );
+        assert_eq!(
+            fs::read_to_string(path.join(file)).unwrap(),
+            expected_worktree
+        );
+        let remaining = diff(path, file, false, None).unwrap();
+        apply_diff_hunk(path, file, &remaining.content, 0, operation).unwrap();
+        assert!(diff(path, file, false, None).unwrap().content.is_empty());
+    }
+}
+
+#[test]
 fn hunk_staging_keeps_existing_index_and_other_worktree_hunks() {
     let folder = fixture();
     let path = folder.path();
@@ -1694,6 +1790,63 @@ fn direct_commit_rejects_changed_index_and_staged_commit_keeps_unstaged_edits() 
 }
 
 #[test]
+fn file_comparison_is_scoped_follows_renames_and_preserves_direction() {
+    let folder = fixture();
+    let path = folder.path();
+    let old = "旧 [1].txt";
+    let new = "新 [1].txt";
+    add_commit(path, "other.txt", "unrelated before\n");
+    add_commit(path, old, "one\ntwo\nold value\nfour\nfive\n");
+    let base = head(path);
+    fs::write(path.join(old), "one\ntwo\nnew value\nfour\nfive\n").unwrap();
+    fs::write(path.join("other.txt"), "unrelated after\n").unwrap();
+    stage(path, &[old.into(), "other.txt".into()], false).unwrap();
+    commit(path, "change both files", false).unwrap();
+    let changed = head(path);
+    run(path, ["mv", "--", old, new], "rename").unwrap();
+    fs::write(path.join(old), "unrelated reused name\n").unwrap();
+    stage(path, &[old.into()], false).unwrap();
+    commit(path, "rename file", false).unwrap();
+    let renamed = head(path);
+
+    for target in [&changed, &renamed] {
+        let diff = compare_file_commits(path, &base, target, new).unwrap();
+        assert_eq!(diff.path, new);
+        assert!(diff.content.contains("-old value"));
+        assert!(diff.content.contains("+new value"));
+        assert!(!diff.content.contains("other.txt"));
+        assert!(!diff.content.contains("unrelated"));
+        assert!(diff.patch.as_ref().unwrap().contains("+new value"));
+        let reverse = compare_file_commits(path, target, &base, new).unwrap();
+        assert!(reverse.content.contains("+old value"));
+        assert!(reverse.content.contains("-new value"));
+    }
+    assert!(compare_commits(path, &base, &changed)
+        .unwrap()
+        .content
+        .contains("other.txt"));
+    assert!(compare_file_commits(path, &changed, &changed, new)
+        .unwrap()
+        .content
+        .is_empty());
+    run(path, ["rm", "--", new], "delete").unwrap();
+    commit(path, "delete file", false).unwrap();
+    let deleted = compare_file_commits(path, &renamed, &head(path), new).unwrap();
+    assert!(deleted.content.contains("-new value"));
+    assert!(!deleted.content.contains("other.txt"));
+    let deleted_from_base = compare_file_commits(path, &base, &head(path), new).unwrap();
+    assert!(deleted_from_base.content.contains("-old value"));
+    assert!(!deleted_from_base.content.contains("unrelated"));
+    let restored = compare_file_commits(path, &head(path), &base, new).unwrap();
+    assert!(restored.content.contains("+old value"));
+    assert!(!restored.content.contains("unrelated"));
+    assert!(compare_file_commits(path, &base, &changed, "../outside").is_err());
+    assert!(compare_file_commits(path, &base, &changed, "missing.txt").is_err());
+    assert_eq!(repository(path).unwrap().branch, "main");
+    assert!(repository(path).unwrap().files.is_empty());
+}
+
+#[test]
 fn browsing_scoped_history_never_checks_out_and_comparison_has_direction() {
     let folder = fixture();
     let path = folder.path();
@@ -2503,6 +2656,72 @@ fn repository_reports_each_local_branches_upstream_counts() {
 }
 
 #[test]
+fn full_file_comparison_preserves_blank_lines_during_partial_operations() {
+    let folder = fixture();
+    let path = folder.path();
+    let file = "blank-lines.txt";
+    let original = "start\nold a\nold b\nold c\nold d\n\nold e\nold f\nold g\nold h\nseparator\nold last\nend\n";
+    let working = "start\nnew a\nnew b\nnew c\nnew d\n\nnew e\nnew f\nnew g\nnew h\nnew i\n\nnew j\nnew k\nnew l\nnew m\nnew n\nseparator\nnew last\nend\n";
+    add_commit(path, file, original);
+    fs::write(path.join(file), working).unwrap();
+    let current = diff(path, file, false, None).unwrap();
+    assert!(!current.truncated);
+    assert!(current.content.contains(" start\n"));
+    assert!(current.content.contains(" end\n"));
+    assert_eq!(
+        current
+            .patch
+            .as_ref()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("@@ "))
+            .count(),
+        3
+    );
+    apply_diff_hunk(path, file, &current.content, 2, HunkAction::Stage).unwrap();
+    assert_eq!(
+        run(path, ["show", ":blank-lines.txt"], "index")
+            .unwrap()
+            .stdout,
+        original.replace("old last", "new last").as_bytes()
+    );
+    assert_eq!(fs::read_to_string(path.join(file)).unwrap(), working);
+    for _ in 0..2 {
+        let remaining = diff(path, file, false, None).unwrap();
+        apply_diff_hunk(path, file, &remaining.content, 0, HunkAction::Discard).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(path.join(file)).unwrap(),
+        original.replace("old last", "new last")
+    );
+}
+
+#[test]
+#[ignore = "read-only validation on REPONOOK_DIFF_REPOSITORY and REPONOOK_DIFF_FILE"]
+fn inspect_real_file_diff_without_writes() {
+    let repository = std::env::var("REPONOOK_DIFF_REPOSITORY").unwrap();
+    let file = std::env::var("REPONOOK_DIFF_FILE").unwrap();
+    let path = Path::new(&repository);
+    let before = fs::read(path.join(&file)).unwrap();
+    for staged in [false, true] {
+        let result = diff(path, &file, staged, None).unwrap();
+        assert!(!result.truncated && !result.binary);
+        println!(
+            "staged={staged}: {} display bytes, {} operation blocks",
+            result.content.len(),
+            result
+                .patch
+                .as_deref()
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("@@ "))
+                .count()
+        );
+    }
+    assert_eq!(fs::read(path.join(&file)).unwrap(), before);
+}
+
+#[test]
 fn full_file_comparison_keeps_all_context_and_separate_operation_hunks() {
     let folder = fixture();
     let path = folder.path();
@@ -2611,6 +2830,12 @@ fn large_context_falls_back_to_read_only_hunks() {
     );
     assert!(presentation.truncated);
     assert!(presentation.content.contains("+edited middle line"));
+    assert!(presentation
+        .content
+        .contains(&format!(" line {}\n", position - 3)));
+    assert!(presentation
+        .content
+        .contains(&format!(" line {}\n", position + 3)));
     assert!(presentation.content.lines().count() < 20);
     assert!(apply_diff_hunk(path, name, &presentation.content, 0, HunkAction::Stage).is_err());
 }

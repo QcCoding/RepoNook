@@ -1,4 +1,4 @@
-import { useContext, useDeferredValue, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { useContext, useDeferredValue, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { diffLines } from 'diff';
 import { highlightFile } from '../lib/diff-presentation';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
@@ -33,6 +33,23 @@ export function FileEditor({ file, original, label, busy, hidden, autoFocus, onD
   const deferred = useDeferredValue(value);
   const highlighted = useMemo(() => highlightFile(file, deferred), [file, deferred]);
   const backdrop = useRef<HTMLPreElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const position = useRef<{ top: number; left: number; start: number; end: number } | null>(null);
+  useLayoutEffect(() => {
+    if (input.current && input.current.value !== baseline) {
+      const area = input.current;
+      position.current = { top: area.scrollTop, left: area.scrollLeft, start: area.selectionStart, end: area.selectionEnd };
+    }
+    setValue(baseline);
+  }, [baseline]);
+  useLayoutEffect(() => {
+    if (!position.current || !input.current) return;
+    const { top, left, start, end } = position.current;
+    input.current.setSelectionRange(start, end);
+    input.current.scrollTop = top; input.current.scrollLeft = left;
+    if (backdrop.current) { backdrop.current.scrollTop = top; backdrop.current.scrollLeft = left; }
+    position.current = null;
+  }, [value]);
   const dirty = value !== baseline;
   const save = () => {
     if (busy || !dirty) return;
@@ -45,7 +62,7 @@ export function FileEditor({ file, original, label, busy, hidden, autoFocus, onD
       <pre className="code-syntax" ref={backdrop} aria-hidden="true">{(value === deferred
         ? highlighted.map((line, number) => <span key={number}>{number > 0 && '\n'}{line.map((span, index) => <span key={index} className={span.className || undefined}>{span.text}</span>)}</span>)
         : value)}{'\n'}</pre>
-      <textarea aria-label={label} autoFocus={autoFocus} value={value} wrap="off" spellCheck={false} readOnly={busy}
+      <textarea ref={input} aria-label={label} autoFocus={autoFocus} value={value} wrap="off" spellCheck={false} readOnly={busy}
         onChange={(event) => { setValue(event.target.value); onChange?.(event.target.value); onDirty(event.target.value !== baseline); }}
         onScroll={(event) => { if (backdrop.current) {
           backdrop.current.scrollTop = event.currentTarget.scrollTop;

@@ -260,23 +260,116 @@ pub fn stash_diff(path: &Path, hash: &str) -> AppResult<FileDiff> {
 pub fn compare_commits(path: &Path, from: &str, to: &str) -> AppResult<FileDiff> {
     let from = commit_hash(path, from)?;
     let to = commit_hash(path, to)?;
-    complete_diff(
+    compare_commit_paths(path, &from, &to, "提交比较", &[])
+}
+
+pub fn compare_file_commits(path: &Path, from: &str, to: &str, file: &str) -> AppResult<FileDiff> {
+    validate_file(file)?;
+    let from = commit_hash(path, from)?;
+    let to = commit_hash(path, to)?;
+    // File history follows renames from HEAD; resolve the same names for comparison.
+    let output = run(
         path,
-        "提交比较",
-        vec![
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-relative",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--find-renames",
-            &from,
-            &to,
+        [
+            "log",
+            "--follow",
+            "--format=%H",
+            "--name-status",
+            "-z",
+            "HEAD",
             "--",
+            file,
         ],
-    )
+        "无法读取文件历史路径",
+    )?;
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|error| AppError::new("提交包含非 UTF-8 文件名", error.to_string()))?;
+    let mut fields = text.split_terminator('\0');
+    let mut current = file;
+    let mut from_file = None;
+    let mut to_file = None;
+    while let Some(field) = fields.next() {
+        let field = field.trim_start_matches('\n');
+        if field.is_empty() {
+            continue;
+        }
+        if field == from {
+            from_file = Some(current);
+        }
+        if field == to {
+            to_file = Some(current);
+        }
+        if from_file.is_some() && to_file.is_some() {
+            break;
+        }
+        if (40..=64).contains(&field.len()) && field.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let first = fields
+            .next()
+            .ok_or_else(|| AppError::new("无法解析文件历史", file))?;
+        if field.starts_with('R') || field.starts_with('C') {
+            let destination = fields
+                .next()
+                .ok_or_else(|| AppError::new("无法解析重命名历史", file))?;
+            if destination == current {
+                current = first;
+            }
+        }
+    }
+    let from_file =
+        from_file.ok_or_else(|| AppError::new("起始提交已不在文件历史中，请刷新", file))?;
+    let to_file = to_file.ok_or_else(|| AppError::new("目标提交已不在文件历史中，请刷新", file))?;
+    let from_blob = format!("{from}:{from_file}");
+    let to_blob = format!("{to}:{to_file}");
+    // Compare the file objects when both exist, so reused old names cannot include another file.
+    let from_exists = raw(Some(path), ["cat-file", "-e", &from_blob])?
+        .status
+        .success();
+    let to_exists = raw(Some(path), ["cat-file", "-e", &to_blob])?
+        .status
+        .success();
+    if from_exists && to_exists {
+        return compare_commit_paths(path, &from_blob, &to_blob, file, &[]);
+    }
+    if !from_exists && !to_exists {
+        return Ok(text_diff(file, String::new()));
+    }
+    // Git recognizes the empty tree without writing an object; this also supports SHA-256 repos.
+    let empty_tree = string(&run(
+        path,
+        ["hash-object", "-t", "tree", "--stdin"],
+        "无法计算空树",
+    )?);
+    if from_exists {
+        compare_commit_paths(path, &from, &empty_tree, file, &[from_file])
+    } else {
+        compare_commit_paths(path, &empty_tree, &to, file, &[to_file])
+    }
+}
+
+fn compare_commit_paths(
+    path: &Path,
+    from: &str,
+    to: &str,
+    label: &str,
+    files: &[&str],
+) -> AppResult<FileDiff> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-relative",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--find-renames",
+        from,
+        to,
+        "--",
+    ];
+    args.extend_from_slice(files);
+    complete_diff(path, label, args)
 }
 
 fn read_commit(path: &Path, hash: &str) -> AppResult<Commit> {

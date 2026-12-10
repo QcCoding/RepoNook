@@ -14,6 +14,7 @@ interface Props {
   working: FileStatus[]; staged: FileStatus[]; unmerged: FileStatus[]; locked: boolean;
   collapsed: Record<string, boolean>; onToggle: (key: string) => void;
   onOpen: (selection: FileSelection) => void;
+  onHistory: (file: FileStatus) => void;
   onConflict: (file: string) => void;
   onStage: (files: FileStatus[], unstage: boolean) => void;
   onStash?: (paths: string[]) => void;
@@ -28,7 +29,7 @@ const groups = {
 } as const;
 type Group = keyof typeof groups;
 
-export function Changes({ working, staged, unmerged, locked, collapsed, onToggle, onOpen, onConflict, onStage, onDiscard, onStash, rootLabel, compact, treeCollapsed, onTreeToggle }: Props) {
+export function Changes({ working, staged, unmerged, locked, collapsed, onToggle, onOpen, onHistory, onConflict, onStage, onDiscard, onStash, rootLabel, compact, treeCollapsed, onTreeToggle }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const [selected, setSelected] = useState<{ group: Group; paths: string[]; anchor: string }>({ group: 'working', paths: [], anchor: '' });
   const selectedPaths = useMemo(() => new Set(selected.paths), [selected.paths]);
@@ -69,6 +70,7 @@ export function Changes({ working, staged, unmerged, locked, collapsed, onToggle
     setSelected({ group: key, paths: chosen.map((item) => item.path), anchor: file?.path ?? chosen[0].path });
     setContext({ x: event.clientX, y: event.clientY, items: [
       ...(file?.conflicted ? [{ label: '打开合并编辑器', action: () => onConflict(file.path) }] : []),
+      ...(file ? [{ label: '查看历史记录', disabled: file.untracked || file.indexStatus === 'A', action: () => onHistory(file) }] : []),
       { label: `${inIndex ? '取消暂存' : '暂存'}${scope}${count}`, hint: hasConflict ? '包含冲突文件，暂存会将磁盘上的内容标记为已解决' : undefined, action: () => onStage(chosen, inIndex) },
       { label: `储藏所选文件${count}`, disabled: !onStash || hasConflict, action: () => onStash?.(chosen.map(item => item.path)) },
       ...(!inIndex ? [{ label: `撤销${scope}更改${count}`, danger: true, disabled: hasConflict, action: () => onDiscard(chosen) }] : []),

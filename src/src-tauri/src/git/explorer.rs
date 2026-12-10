@@ -78,6 +78,11 @@ pub fn directory_entries(path: &Path, directory: &str) -> AppResult<Vec<Director
     read_directory(path, directory, &changes::status(path)?, false)
 }
 
+pub fn directory_children(path: &Path, directory: &str) -> AppResult<Vec<DirectoryEntry>> {
+    // Status is supplied by the primary repository snapshot; never scan descendants here.
+    read_directory(path, directory, &[], false)
+}
+
 fn read_directory(
     path: &Path,
     directory: &str,

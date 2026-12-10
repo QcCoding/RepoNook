@@ -162,10 +162,14 @@ export function DiffEditor(props: Props) {
     const text = normalizeLines(original);
     const current = view.state.doc.toString();
     if (previousOriginal.current !== original && current !== text) {
+      const { anchor, head } = view.state.selection.main;
+      const top = view.scrollDOM.scrollTop; const left = view.scrollDOM.scrollLeft;
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text },
+        selection: { anchor: Math.min(anchor, text.length), head: Math.min(head, text.length) },
         annotations: Transaction.addToHistory.of(false),
       });
+      view.scrollDOM.scrollTop = top; view.scrollDOM.scrollLeft = left;
     }
     previousOriginal.current = original;
     if (view.state.doc.toString() !== text) return;

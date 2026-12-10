@@ -35,6 +35,41 @@ function mockHorizontalLayout(container: HTMLElement, widths: number[], availabl
 }
 
 describe('full-file diff review', () => {
+  it.each([false, true])('reveals only the hovered block actions with editable=%s', (editable) => {
+    const content = '@@ -1,5 +1,5 @@\n-old one\n-old two\n+new one\n+new two\n context\n-old last\n-old end\n+new last\n+new end\n';
+    const stage = vi.fn(); const discard = vi.fn();
+    const { container } = render(<DiffViewer diff={{ path: 'hover.txt', content, binary: false, truncated: false,
+      ...(editable ? { worktree: 'new one\nnew two\ncontext\nnew last\nnew end' } : {}) }}
+      selection={{ path: 'hover.txt', staged: false }} loading={false} error=""
+      onStageHunk={stage} onDiscardHunk={discard} onSave={vi.fn()} onDirty={vi.fn()} />);
+    const panes = container.querySelector<HTMLElement>('.diff-panes')!;
+    vi.spyOn(panes, 'getBoundingClientRect').mockReturnValue({ top: 100 } as DOMRect);
+    const actions = Array.from(container.querySelectorAll('.diff-hunk-actions'));
+    const hovered = () => actions.map((action) => action.classList.contains('is-hovered'));
+    const first = screen.getByRole('button', { name: '暂存第 1 个变更块' });
+    const last = screen.getByRole('button', { name: '撤销第 2 个变更块' });
+    expect(first.textContent).toBe('暂存');
+    expect(first.title).toBe('暂存');
+    expect(last.textContent).toBe('撤销');
+    expect(last.title).toBe('撤销');
+    expect(hovered()).toEqual([false, false]);
+    const right = editable ? screen.getByRole('textbox', { name: '编辑当前内容' }) : screen.getByLabelText('新版本');
+    fireEvent.mouseMove(right, { clientY: 128 }); // Second row of the first block.
+    expect(hovered()).toEqual([true, false]);
+    fireEvent.mouseMove(first, { clientY: 105 });
+    expect(hovered()).toEqual([true, false]);
+    fireEvent.click(first);
+    expect(stage).toHaveBeenCalledWith(0);
+    fireEvent.mouseMove(panes, { clientY: 151 }); // Unchanged context row.
+    expect(hovered()).toEqual([false, false]);
+    fireEvent.mouseMove(screen.getByLabelText('旧版本'), { clientY: 174 });
+    expect(hovered()).toEqual([false, true]);
+    fireEvent.click(last);
+    expect(discard).toHaveBeenCalledWith(1);
+    fireEvent.mouseLeave(panes);
+    expect(hovered()).toEqual([false, false]);
+  });
+
   it('scrolls either visible bottom bar or code pane together without changing vertical position and adapts to resizing', () => {
     const resize = mockResizeObserver();
     const content = '@@ -1 +1 @@\n-old long line\n+new long line\n';

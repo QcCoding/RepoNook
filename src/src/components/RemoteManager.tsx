@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { LocalUpdateContext } from '../lib/local-updates';
 import { FolderOpen, KeyRound, LoaderCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, asError } from '../lib/api';
 import type { AppError, CredentialInfo, PerformAction, Remote, RemoteInput, Repository } from '../types';
@@ -12,6 +13,8 @@ type View = 'list' | 'edit' | 'remove' | 'credentials' | 'removeCredential';
 const empty: RemoteInput = { originalName: null, name: '', url: '', pushUrl: '' };
 
 export function RemoteManager({ repository, busy, error, onClose, run }: Props) {
+  const localRevision = useContext(LocalUpdateContext);
+  const lastCredential = useRef({ localRevision, identity: '' });
   const [view, setView] = useState<View>('list');
   const [selected, setSelected] = useState(repository.remotes[0]?.name ?? '');
   const [input, setInput] = useState<RemoteInput>(empty);
@@ -26,10 +29,14 @@ export function RemoteManager({ repository, busy, error, onClose, run }: Props) 
 
   useEffect(() => {
     let active = true;
-    setPassword(''); setUsername(''); setCredential(null); setCredentialError('');
+    const identity = JSON.stringify([repository.path, view, remote?.name, push]);
+    const automatic = lastCredential.current.localRevision !== localRevision && lastCredential.current.identity === identity;
+    lastCredential.current = { localRevision, identity };
+    if (!automatic) { setPassword(''); setUsername(''); }
+    setCredential(null); setCredentialError('');
     if (view === 'credentials' && remote) {
       void api.credential(repository.path, remote.name, push).then((status) => {
-        if (active) { setCredential(status); setUsername(status.username); }
+        if (active) { setCredential(status); if (!automatic) setUsername(status.username); }
       }).catch((value) => { if (active) setCredentialError(asError(value).message); });
     }
     return () => { active = false; };

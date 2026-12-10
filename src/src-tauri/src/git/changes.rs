@@ -206,7 +206,7 @@ pub fn apply_diff_hunk(
     let patch = diff
         .patch
         .as_deref()
-        .and_then(|patch| selected_hunk(patch, hunk))
+        .and_then(|patch| selected_hunk(patch, hunk, !matches!(operation, HunkAction::Stage)))
         .ok_or_else(|| AppError::new("无法定位所选差异块", file))?;
     let mut command = git_command(Some(path));
     command.arg("apply");
@@ -217,7 +217,7 @@ pub fn apply_diff_hunk(
         command.arg("--reverse");
     }
     let mut child = command
-        .args(["--whitespace=nowarn", "-"])
+        .args(["--unidiff-zero", "--whitespace=nowarn", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -241,7 +241,70 @@ pub fn apply_diff_hunk(
     )
 }
 
-fn selected_hunk(patch: &str, index: usize) -> Option<String> {
+// Split only at unchanged lines, retaining Git's alignment, metadata and newline markers.
+pub(super) fn operation_patch(content: &str) -> Option<String> {
+    let mut result = String::new();
+    let mut lines = content.split_inclusive('\n').peekable();
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut in_hunk = false;
+    while let Some(line) = lines.next() {
+        if line.starts_with("@@ ") {
+            let mut ranges = line.split_whitespace().skip(1);
+            let position = |range: &str| -> Option<usize> {
+                let (start, length) = range
+                    .get(1..)?
+                    .split_once(',')
+                    .unwrap_or((&range[1..], "1"));
+                start
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_add(usize::from(length == "0"))
+            };
+            old = position(ranges.next()?)?;
+            new = position(ranges.next()?)?;
+            in_hunk = true;
+        } else if in_hunk && (line.starts_with('-') || line.starts_with('+')) {
+            let (old_start, new_start) = (old, new);
+            let mut block = String::new();
+            let mut current = line;
+            loop {
+                if current.starts_with('-') {
+                    old += 1;
+                }
+                if current.starts_with('+') {
+                    new += 1;
+                }
+                block.push_str(current);
+                match lines.peek() {
+                    Some(next)
+                        if next.starts_with('-')
+                            || next.starts_with('+')
+                            || next.starts_with("\\ No newline") =>
+                    {
+                        current = lines.next()?;
+                    }
+                    _ => break,
+                }
+            }
+            let (old_length, new_length) = (old - old_start, new - new_start);
+            let old_start = old_start.checked_sub(usize::from(old_length == 0))?;
+            let new_start = new_start.checked_sub(usize::from(new_length == 0))?;
+            result.push_str(&format!(
+                "@@ -{old_start},{old_length} +{new_start},{new_length} @@\n"
+            ));
+            result.push_str(&block);
+        } else if in_hunk && line.starts_with(' ') {
+            old += 1;
+            new += 1;
+        } else if !in_hunk || !line.starts_with("\\ No newline") {
+            in_hunk = false;
+            result.push_str(line);
+        }
+    }
+    Some(result)
+}
+
+fn selected_hunk(patch: &str, index: usize, reverse: bool) -> Option<String> {
     let mut result = String::new();
     let mut count = 0;
     for line in patch.split_inclusive('\n') {
@@ -263,7 +326,35 @@ fn selected_hunk(patch: &str, index: usize) -> Option<String> {
             }
             result.push_str(line);
         } else if count - 1 == index {
-            result.push_str(line);
+            if line.starts_with("@@ ") {
+                let mut ranges = line.split_whitespace().skip(1);
+                let parse = |range: &str| -> Option<(usize, usize)> {
+                    let (start, length) = range
+                        .get(1..)?
+                        .split_once(',')
+                        .unwrap_or((&range[1..], "1"));
+                    Some((start.parse().ok()?, length.parse().ok()?))
+                };
+                let (mut old_start, old_length) = parse(ranges.next()?)?;
+                let (mut new_start, new_length) = parse(ranges.next()?)?;
+                // Other blocks have not been applied. Locate this block in the source
+                // being edited, without offsets contributed by preceding changes.
+                // An empty range points to the line before the insertion position.
+                if reverse {
+                    old_start = new_start
+                        .checked_add(usize::from(new_length == 0))?
+                        .checked_sub(usize::from(old_length == 0))?;
+                } else {
+                    new_start = old_start
+                        .checked_add(usize::from(old_length == 0))?
+                        .checked_sub(usize::from(new_length == 0))?;
+                }
+                result.push_str(&format!(
+                    "@@ -{old_start},{old_length} +{new_start},{new_length} @@\n"
+                ));
+            } else {
+                result.push_str(line);
+            }
         }
     }
     (index < count).then_some(result)

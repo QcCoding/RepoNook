@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { Tag } from 'lucide-react';
 import type { GitOperation, GitTag, PerformAction, Repository } from '../types';
 import { api, asError } from '../lib/api';
@@ -9,6 +10,7 @@ interface Props {
   onOpen: (tag: GitTag) => void; onClose: () => void;
 }
 export function TagList({ repository, locked, error, perform, onOpen, onClose }: Props) {
+  const localRevision = useContext(LocalUpdateContext);
   const [tags, setTags] = useState<GitTag[] | null>(null);
   const [query, setQuery] = useState('');
   const [readError, setReadError] = useState('');
@@ -22,10 +24,10 @@ export function TagList({ repository, locked, error, perform, onOpen, onClose }:
   const [remote, setRemote] = useState(remotes[0]?.name ?? '');
   useEffect(() => {
     let active = true; setReadError('');
-    void api.tags(repository.path).then((value) => { if (active) setTags(value); })
+    void api.tags(repository.path).then((value) => { if (active) setTags(previous => retainEqual(previous, value)); })
       .catch((reason: unknown) => { if (active) setReadError(asError(reason).message); });
     return () => { active = false; };
-  }, [repository.path, revision]);
+  }, [repository.path, revision, localRevision]);
   const execute = (title: string, operation: GitOperation) => void perform(title, () => api.operation(repository.path, operation), {
     after: () => { setRevision(v => v + 1); setSelected(null); setCreating(false); setRemove(false); setName(''); setAnnotation(''); }
   });

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { api, asError } from '../lib/api';
 import type { CommitFile, PerformAction, ReflogEntry, Repository, WorktreeInfo } from '../types';
 import { Dialog } from './Dialog';
@@ -6,6 +7,8 @@ import { Dialog } from './Dialog';
 interface Props { repository: Repository; locked: boolean; error?: string; perform: PerformAction; onClose: () => void }
 
 export function ReflogDialog({ repository, locked, error, perform, onClose }: Props) {
+  const localRevision = useContext(LocalUpdateContext);
+  const loaded = useRef('');
   const [branch, setBranch] = useState('');
   const [page, setPage] = useState(0);
   const [entries, setEntries] = useState<ReflogEntry[] | null>(null);
@@ -15,11 +18,13 @@ export function ReflogDialog({ repository, locked, error, perform, onClose }: Pr
   const [name, setName] = useState('');
   useEffect(() => {
     let live = true;
-    setReadError(''); setEntries(null); setSelected(null); setName('');
-    void api.reflog(repository.path, branch || null, page * 100).then(rows => { if (live) setEntries(rows); })
+    const identity = JSON.stringify([repository.path, branch, page]);
+    setReadError('');
+    if (loaded.current !== identity) { setEntries(null); setSelected(null); setName(''); loaded.current = identity; }
+    void api.reflog(repository.path, branch || null, page * 100).then(rows => { if (live) setEntries(previous => retainEqual(previous, rows)); })
       .catch(e => { if (live) setReadError(asError(e).message); });
     return () => { live = false; };
-  }, [repository.path, branch, page]);
+  }, [repository.path, branch, page, localRevision]);
   useEffect(() => {
     let live = true; setFiles(null);
     if (selected) void api.commitFiles(repository.path, selected.hash).then(rows => { if (live) setFiles(rows); })
@@ -29,7 +34,7 @@ export function ReflogDialog({ repository, locked, error, perform, onClose }: Pr
   return <Dialog title="Reflog 恢复" onClose={onClose} busy={locked}><div className="dialog-form">
     <label>日志来源<select value={branch} disabled={locked} onChange={e => { setPage(0); setBranch(e.target.value); }}>
       <option value="">当前工作树 HEAD</option>{repository.branches.filter(b => !b.remote && b.hash).map(b => <option key={b.name}>{b.name}</option>)}</select></label>
-    <div className="management-list">{entries?.map((entry, i) => <button key={i} disabled={locked} aria-pressed={selected === entry}
+    <div className="management-list">{entries?.map((entry, i) => <button key={i} disabled={locked} aria-pressed={selected?.hash === entry.hash && selected?.date === entry.date && selected?.action === entry.action}
       onClick={() => { setReadError(''); setSelected(entry); }}><code>{entry.hash.slice(0, 12)}</code> {entry.action}<small>{entry.date}</small></button>)}
       {!entries?.length && !readError && <p>{entries ? '没有更多日志' : '正在读取日志…'}</p>}</div>
     <div className="management-actions"><button disabled={!page || locked} onClick={() => setPage(page - 1)}>上一页</button>
@@ -45,6 +50,7 @@ export function ReflogDialog({ repository, locked, error, perform, onClose }: Pr
 }
 
 export function WorktreeDialog({ repository, locked, error, perform, onClose, onOpen }: Props & { onOpen: (path: string) => void }) {
+  const localRevision = useContext(LocalUpdateContext);
   const [items, setItems] = useState<WorktreeInfo[]>([]);
   const [revision, setRevision] = useState(0);
   const [readError, setReadError] = useState('');
@@ -54,9 +60,9 @@ export function WorktreeDialog({ repository, locked, error, perform, onClose, on
   const [directory, setDirectory] = useState('');
   useEffect(() => {
     let live = true; setReadError('');
-    void api.worktrees(repository.path).then(rows => { if (live) setItems(rows); }).catch(e => { if (live) setReadError(asError(e).message); });
+    void api.worktrees(repository.path).then(rows => { if (live) setItems(previous => retainEqual(previous, rows)); }).catch(e => { if (live) setReadError(asError(e).message); });
     return () => { live = false; };
-  }, [repository.path, revision]);
+  }, [repository.path, revision, localRevision]);
   const stale = items.filter(item => item.prunable && !item.locked).map(item => item.path);
   const refreshList = () => { setRemoval(null); setRevision(v => v + 1); };
   return <Dialog title="工作树管理" onClose={onClose} busy={locked}><div className="dialog-form">

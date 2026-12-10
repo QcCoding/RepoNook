@@ -42,6 +42,18 @@ where
     .map_err(|error| AppError::new("后台任务失败", error.to_string()))?
 }
 
+// Secondary read-only snapshots must not hold the lock used by interactive Git operations.
+// Files and remote configuration can change during a read; callers revalidate before writing.
+async fn read_repository<T, F>(path: String, operation: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> AppResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || operation(&git::root(&path)?))
+        .await
+        .map_err(|error| AppError::new("后台读取失败", error.to_string()))?
+}
+
 #[tauri::command]
 pub async fn detect_git() -> AppResult<String> {
     tauri::async_runtime::spawn_blocking(git::detect_git)
@@ -122,7 +134,7 @@ pub async fn get_diff(
         } else {
             git::diff_with_original(root, &file, staged, commit.as_deref(), original.as_deref())
         }?;
-        if !staged && commit.is_none() && !result.binary && !result.truncated {
+        if commit.is_none() && !result.binary && !result.truncated {
             result.worktree = git::read_worktree_file(root, &file)
                 .ok()
                 .filter(|value| !value.binary && !value.truncated)
@@ -185,11 +197,24 @@ pub async fn stage_conflict(
 }
 
 #[tauri::command]
-pub async fn get_directory(
+pub async fn get_directory(path: String) -> AppResult<Vec<DirectoryEntry>> {
+    read_repository(path, git::directory_listing).await
+}
+
+#[tauri::command]
+pub async fn get_directory_children(
+    path: String,
+    directory: String,
+) -> AppResult<Vec<DirectoryEntry>> {
+    read_repository(path, move |root| git::directory_children(root, &directory)).await
+}
+
+#[tauri::command]
+pub async fn get_changed_files(
     state: State<'_, BackendState>,
     path: String,
-) -> AppResult<Vec<DirectoryEntry>> {
-    with_repository(state.inner().clone(), path, git::directory_listing).await
+) -> AppResult<Vec<FileStatus>> {
+    with_repository(state.inner().clone(), path, git::changed_files).await
 }
 
 #[tauri::command]
@@ -416,9 +441,11 @@ pub async fn compare_commits(
     path: String,
     from: String,
     to: String,
+    file: Option<String>,
 ) -> AppResult<FileDiff> {
-    with_repository(state.inner().clone(), path, move |root| {
-        git::compare_commits(root, &from, &to)
+    with_repository(state.inner().clone(), path, move |root| match file {
+        Some(file) => git::compare_file_commits(root, &from, &to, &file),
+        None => git::compare_commits(root, &from, &to),
     })
     .await
 }
@@ -525,15 +552,8 @@ pub async fn save_remote(
 }
 
 #[tauri::command]
-pub async fn get_remote_branches(
-    state: State<'_, BackendState>,
-    path: String,
-    remote: String,
-) -> AppResult<Vec<RemoteBranch>> {
-    with_repository(state.inner().clone(), path, move |root| {
-        git::remote_branches(root, &remote)
-    })
-    .await
+pub async fn get_remote_branches(path: String, remote: String) -> AppResult<Vec<RemoteBranch>> {
+    read_repository(path, move |root| git::remote_branches(root, &remote)).await
 }
 
 #[tauri::command]
@@ -632,4 +652,171 @@ pub async fn remove_remote_credential(
         git::remove_credential(root, &name, push)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn repository() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(git::git_command(Some(directory.path()))
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        directory
+    }
+
+    #[test]
+    fn directory_read_does_not_wait_for_the_primary_repository_lock() {
+        let directory = repository();
+        let path = directory.path().to_string_lossy().into_owned();
+        let state = BackendState::default();
+        let (entered, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let locked_path = path.clone();
+        let primary = thread::spawn(move || {
+            tauri::async_runtime::block_on(with_repository(state, locked_path, move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            }))
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (finished, result) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            finished
+                .send(tauri::async_runtime::block_on(get_directory_children(
+                    path,
+                    String::new(),
+                )))
+                .unwrap();
+        });
+        let snapshot = result.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        primary.join().unwrap().unwrap();
+        reader.join().unwrap();
+        assert!(
+            snapshot.is_ok(),
+            "directory query waited for the primary repository lock"
+        );
+        assert!(snapshot.unwrap().unwrap().is_empty());
+    }
+
+    #[test]
+    fn slow_secondary_read_does_not_block_primary_git_operations() {
+        let directory = repository();
+        let path = directory.path().to_string_lossy().into_owned();
+        let (entered, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let reading_path = path.clone();
+        let reader = thread::spawn(move || {
+            tauri::async_runtime::block_on(read_repository(reading_path, move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            }))
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (finished, result) = mpsc::channel();
+        let primary = thread::spawn(move || {
+            finished
+                .send(tauri::async_runtime::block_on(with_repository(
+                    BackendState::default(),
+                    path,
+                    git::changed_files,
+                )))
+                .unwrap();
+        });
+        let snapshot = result.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        reader.join().unwrap().unwrap();
+        primary.join().unwrap();
+        assert!(
+            snapshot.is_ok(),
+            "secondary query blocked primary Git operations"
+        );
+        assert!(snapshot.unwrap().unwrap().is_empty());
+    }
+
+    #[test]
+    fn directory_children_reads_one_level_including_ignored_folders() {
+        let directory = repository();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("ignored/deep")).unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(root.join("ignored/deep/file.txt"), "nested").unwrap();
+        let path = root.to_string_lossy().into_owned();
+        let entries =
+            tauri::async_runtime::block_on(get_directory_children(path.clone(), String::new()))
+                .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| !entry.path.contains('/')));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.path == "ignored" && entry.ignored && entry.expandable));
+        let entries =
+            tauri::async_runtime::block_on(get_directory_children(path, "ignored".into())).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "ignored/deep");
+        assert!(entries[0].ignored);
+    }
+
+    #[test]
+    #[ignore = "read-only timing on REPONOOK_PROFILE_REPOSITORY"]
+    fn profile_secondary_directory_reads() {
+        let path = std::env::var("REPONOOK_PROFILE_REPOSITORY").unwrap();
+        let started = Instant::now();
+        let files = tauri::async_runtime::block_on(with_repository(
+            BackendState::default(),
+            path.clone(),
+            git::changed_files,
+        ))
+        .unwrap();
+        println!(
+            "changed files: {} entries, {} ms",
+            files.len(),
+            started.elapsed().as_millis()
+        );
+        let started = Instant::now();
+        let root =
+            tauri::async_runtime::block_on(get_directory_children(path.clone(), String::new()))
+                .unwrap();
+        println!(
+            "root directory: {} entries, {} ms",
+            root.len(),
+            started.elapsed().as_millis()
+        );
+        assert!(root.iter().all(|entry| !entry.path.contains('/')));
+        let selected = std::env::var("REPONOOK_PROFILE_DIRECTORY").ok();
+        if let Some(child) = root.iter().find(|entry| {
+            entry.expandable
+                && selected.as_ref().map_or_else(
+                    || !entry.name.starts_with('.'),
+                    |directory| &entry.path == directory,
+                )
+        })
+        {
+            let started = Instant::now();
+            let entries =
+                tauri::async_runtime::block_on(get_directory_children(path, child.path.clone()))
+                    .unwrap();
+            println!(
+                "expanded {}: {} entries, {} ms",
+                child.path,
+                entries.len(),
+                started.elapsed().as_millis()
+            );
+            assert!(entries.iter().all(|entry| entry
+                .path
+                .strip_prefix(&format!("{}/", child.path))
+                .is_some_and(|name| !name.contains('/'))));
+        }
+    }
 }

@@ -145,9 +145,12 @@ export function displayDiffSections(content: string, patch: string | undefined, 
     const newLines = new Map<number, number>();
     let hunk: number | null = null;
     for (const line of section.lines) {
-      if (line.kind === 'hunk') hunk = nextHunk++;
-      else if (hunk !== null && line.kind === 'remove' && line.oldNumber !== null) oldLines.set(line.oldNumber, hunk);
-      else if (hunk !== null && line.kind === 'add' && line.newNumber !== null) newLines.set(line.newNumber, hunk);
+      if (line.kind === 'hunk' || line.kind === 'context') hunk = null;
+      else if (line.kind === 'remove' || line.kind === 'add') {
+        if (hunk === null) hunk = nextHunk++;
+        if (line.kind === 'remove' && line.oldNumber !== null) oldLines.set(line.oldNumber, hunk);
+        if (line.kind === 'add' && line.newNumber !== null) newLines.set(line.newNumber, hunk);
+      }
     }
     return { path: section.path, oldLines, newLines };
   });

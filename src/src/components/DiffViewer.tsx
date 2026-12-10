@@ -17,7 +17,7 @@ const foldKey = (section: number, fold: DiffFold) => `${section}:${fold.from}:${
 
 interface SplitProps {
   rows: SplitDiffRow[]; visibleRows: VisibleRow[]; folds: DiffFold[]; onExpand: (fold: DiffFold) => void;
-  leftLabel: string; rightLabel: string; staged: boolean;
+  leftLabel: string; rightLabel: string;
   onStageHunk?: (row: number) => void; onDiscardHunk?: (row: number) => void;
   busy?: boolean; active: number; scrollTop: number; viewportHeight: number;
   presentation?: PresentedSection;
@@ -25,11 +25,12 @@ interface SplitProps {
   draftRevision?: number;
 }
 
-function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, staged, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision }: SplitProps) {
+function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision }: SplitProps) {
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const panes = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState(0);
+  const [hoveredHunk, setHoveredHunk] = useState<number | null>(null);
   const blockStarts = useMemo(() => {
     const seen = new Set<number>();
     const starts = new Map<number, number>();
@@ -47,7 +48,11 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
   const windowRows = visibleRows.slice(start, end);
   return <>
     <div className="diff-side-headings"><span>{leftLabel}</span><span>{rightLabel}</span></div>
-    <div className="diff-panes" ref={panes}>{(['left', 'right'] as const).map((side) => <div className="diff-pane" key={side} ref={side === 'left' ? left : right} aria-label={side === 'left' ? '旧版本' : '新版本'} onScroll={(event) => {
+    <div className="diff-panes" ref={panes} onMouseMove={(event) => {
+      const index = Math.floor((event.clientY - event.currentTarget.getBoundingClientRect().top) / rowHeight);
+      const row = visibleRows[index];
+      setHoveredHunk(typeof row === 'number' ? rows[row].hunk : null);
+    }} onMouseLeave={() => setHoveredHunk(null)}>{(['left', 'right'] as const).map((side) => <div className="diff-pane" key={side} ref={side === 'left' ? left : right} aria-label={side === 'left' ? '旧版本' : '新版本'} onScroll={(event) => {
       const other = side === 'left' ? right.current : left.current;
       const current = event.currentTarget;
       if (current.scrollWidth <= current.clientWidth) return;
@@ -77,9 +82,9 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
         const change = typeof row === 'number' ? blockStarts.get(row) : undefined;
         if (change === undefined) return null;
         const index = start + localIndex;
-        return <span key={index} className="diff-hunk-actions" style={{ top: index * rowHeight }}><span className="diff-hunk-buttons">
-          {onStageHunk && <button aria-label={`${staged ? '取消暂存' : '暂存'}第 ${change + 1} 个变更块`} title={staged ? "取消暂存此块" : "暂存此块"} disabled={busy} onClick={() => onStageHunk(change)}><Plus size={13} />{staged ? '取消暂存此块' : '暂存此块'}</button>}
-          {onDiscardHunk && <button aria-label={`撤销第 ${change + 1} 个变更块`} title="撤销此块" disabled={busy} onClick={() => onDiscardHunk(change)}><Undo2 size={13} />撤销此块</button>}
+        return <span key={index} className={`diff-hunk-actions${hoveredHunk === change ? ' is-hovered' : ''}`} style={{ top: index * rowHeight }}><span className="diff-hunk-buttons">
+          {onStageHunk && <button aria-label={`暂存第 ${change + 1} 个变更块`} title="暂存" disabled={busy} onClick={() => onStageHunk(change)}><Plus size={13} />暂存</button>}
+          {onDiscardHunk && <button aria-label={`撤销第 ${change + 1} 个变更块`} title="撤销" disabled={busy} onClick={() => onDiscardHunk(change)}><Undo2 size={13} />撤销</button>}
         </span></span>;
       })}
     </div>
@@ -87,12 +92,13 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
 }
 
 interface Props {
-  diff: FileDiff | null; selection: FileSelection | null; loading: boolean; error: string; label?: string;
+  diff: FileDiff | null; selection: FileSelection | null; loading: boolean; error: string; label?: string; notice?: string;
   onStageHunk?: (row: number) => void; onDiscardHunk?: (row: number) => void; busy?: boolean; dirty?: boolean;
   hidden?: boolean; repositoryPath?: string; onSave?: SaveFile; onDirty?: (dirty: boolean) => void; draftRevision?: number; saveRef?: Ref<() => void>;
+  onEditWorktree?: () => void;
 }
 
-export function DiffViewer({ diff, selection, loading, error, label, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef }: Props) {
+export function DiffViewer({ diff, selection, loading, error, label, notice, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef, onEditWorktree }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
@@ -100,7 +106,7 @@ export function DiffViewer({ diff, selection, loading, error, label, onStageHunk
   const key = JSON.stringify([repositoryPath, selection, label]);
   const [expansion, setExpansion] = useState<{ key: string; folds: ReadonlySet<string> }>();
   const expanded = expansion?.key === key ? expansion.folds : noExpandedFolds;
-  const worktree = selection && !selection.staged && !selection.commit && !label && diff?.path === selection.path ? diff?.worktree : undefined;
+  const worktree = selection && !selection.commit && !label && diff?.path === selection.path ? diff?.worktree : undefined;
   const worktreeLines = useMemo(() => worktree === undefined ? undefined : worktree ? normalizeLines(worktree).replace(/\n$/, '').split('\n') : [], [worktree]);
   const sections = useMemo(() => {
     if (diff?.content) return displayDiffSections(diff.content, diff.patch, diff.path);
@@ -165,7 +171,7 @@ export function DiffViewer({ diff, selection, loading, error, label, onStageHunk
     setViewport((previous) => ({ ...previous, top: scroll.current!.scrollTop }));
     setActive(index);
   };
-  const canAct = selection && !selection.commit && !selection.baseline && !selection.originalPath && !label && !diff?.binary && !diff?.truncated && !error;
+  const canAct = selection && !selection.staged && !selection.commit && !selection.baseline && !selection.originalPath && !label && !diff?.binary && !diff?.truncated && !error;
   const leftLabel = label ? '旧版本' : selection?.commit ? '父提交' : selection?.staged || selection?.baseline ? 'HEAD · 未修改版本' : '暂存区';
   const rightLabel = label ? '新版本' : selection?.commit ? selection.commit.slice(0, 8) : selection?.staged ? '暂存区' : '工作目录 · 当前内容';
   const editor = worktree !== undefined && selection && onSave && onDirty && matchingSource
@@ -179,6 +185,7 @@ export function DiffViewer({ diff, selection, loading, error, label, onStageHunk
     <div className="document-toolbar"><FileCode2 size={15} /><span className="ellipsis diff-path" title={selection.path}>{selection.path}</span><span className="tag">{label ?? (selection.commit ? selection.commit.slice(0, 8) : selection.staged ? '暂存区' : selection.baseline ? 'HEAD 比较' : '工作区')}</span><span className="spacer" /><span className="addition">+{summary.additions}</span><span className="deletion">−{summary.removals}</span>
       <span className="diff-position muted" aria-live="polite">{active >= 0 ? `${active + 1} / ${summary.blocks.length}` : `${summary.blocks.length} 处差异`}</span>
       {dirty && <span className="muted" role="status">未保存</span>}
+      {selection.staged && worktree !== undefined && !editor && onEditWorktree && <button className="text-button" disabled={busy || loading} onClick={onEditWorktree}>编辑工作区文件</button>}
       <button className="icon-button" title="上一处差异" aria-label="上一处差异" disabled={!summary.blocks.length || loading} onClick={() => navigate(-1)}><ArrowUp size={15} /></button>
       <button className="icon-button" title="下一处差异" aria-label="下一处差异" disabled={!summary.blocks.length || loading} onClick={() => navigate(1)}><ArrowDown size={15} /></button>
     </div>
@@ -190,10 +197,12 @@ export function DiffViewer({ diff, selection, loading, error, label, onStageHunk
         {(sections.length > 1 || label) && <div className="diff-file-heading"><FileCode2 size={15} /><strong>{section.path}</strong></div>}
         <SplitSection key={key} rows={section.rows} visibleRows={layouts[index].rows} folds={layouts[index].folds}
           onExpand={(fold) => setExpansion({ key, folds: new Set([...expanded, foldKey(index, fold)]) })}
-          presentation={presentations[index]} staged={selection.staged} leftLabel={leftLabel} rightLabel={rightLabel} onStageHunk={canAct ? onStageHunk : undefined} onDiscardHunk={canAct && !selection.staged ? onDiscardHunk : undefined} busy={busy || loading || dirty} editor={editor} draftRevision={draftRevision} active={summary.blocks[active]?.hunk ?? -1} scrollTop={viewport.top} viewportHeight={viewport.height} />
+          presentation={presentations[index]} leftLabel={leftLabel} rightLabel={rightLabel} onStageHunk={canAct ? onStageHunk : undefined} onDiscardHunk={canAct ? onDiscardHunk : undefined} busy={busy || loading || dirty} editor={editor} draftRevision={draftRevision} active={summary.blocks[active]?.hunk ?? -1} scrollTop={viewport.top} viewportHeight={viewport.height} />
       </section>)}</div><DiffHorizontalScrollbars container={scroll} sections={sections} /></>}
     {error && diff && <div className="inline-notice" role="alert">{error}，当前保留上次读取的内容。</div>}
-    {worktree !== undefined && !matchingSource && <div className="inline-notice">磁盘文本与 Git 差异中的内容不同，可在目录中打开文件编辑。</div>}
+    {notice && <div className="inline-notice" role="status">{notice}</div>}
+    {selection.staged && editor && <div className="inline-notice">编辑保存到工作区，暂存内容保持不变。</div>}
+    {worktree !== undefined && !matchingSource && <div className="inline-notice">{selection.staged && onEditWorktree ? '工作区与暂存区不同，可点击“编辑工作区文件”编辑。' : '磁盘文本与 Git 差异中的内容不同，可在目录中打开文件编辑。'}</div>}
     {diff?.truncated && <div className="inline-notice">差异过大，当前展示部分内容。按块操作不可用。</div>}
   </section>;
 }

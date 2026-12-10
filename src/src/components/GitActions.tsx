@@ -17,13 +17,15 @@ interface Props {
   runGitTask: (label: string, operation: (task: GitTaskRequest) => Promise<ActionResult>) => Promise<ActionResult>;
   browse: (revision: string | null, label: string, divergence?: boolean) => void;
   select: (commit: Commit, hashes: string[]) => void; review: (path: string, title: string, diff: FileDiff) => void; refresh: () => void;
+  showCommit: (commit: Commit, hashes: string[]) => void;
+  fileHistory?: { path: string; directory: boolean };
   refreshRemotes: () => void;
   synchronize: (operation: SyncOperation, branch: string) => void;
   pushRemote: string;
   checkout: (branch: BranchTreeEntry) => void;
 }
 
-export function useGitActions({ runGitTask, repository: repo, commits, selectedHashes, locked, revision, divergence, perform, browse, select, review, refresh, refreshRemotes, synchronize, pushRemote, checkout }: Props) {
+export function useGitActions({ runGitTask, repository: repo, commits, selectedHashes, locked, revision, divergence, perform, browse, select, showCommit, fileHistory, review, refresh, refreshRemotes, synchronize, pushRemote, checkout }: Props) {
   const [context, setContext] = useState<ContextState | null>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -114,22 +116,22 @@ export function useGitActions({ runGitTask, repository: repo, commits, selectedH
       );
     setContext({ x: event.clientX, y: event.clientY, items });
   };
-  const compare = (commit: Commit, chosen: Commit[]) => {
+  const compare = (commit: Commit, chosen: Commit[], file?: string) => {
     if (!repo) return;
     const from = chosen.length === 2 ? chosen[1] : commits.find((c) => c.hash === commit.parents[0]) ?? commits.find((c) => c.hash !== commit.hash);
     const to = chosen.length === 2 ? chosen[0] : commit;
     const options = commits.map((c) => ({ value: c.hash, label: `${c.hash.slice(0, 8)} · ${c.subject}` }));
-    ask({ title: '比较提交', refreshRepository: false,
+    ask({ title: file ? '比较文件版本' : '比较提交', description: file, refreshRepository: false,
       fields: [{ key: 'from', label: '起始提交', value: from?.hash ?? commit.hash, options }, { key: 'to', label: '目标提交', value: to.hash, options }], confirmAction: '比较',
-      execute: async (v) => { if (v.from === v.to) throw { message: '请选择两个不同的提交' }; const diff = await api.compare(repo.path, v.from, v.to); review(repo.path, `比较 ${v.from.slice(0, 8)} → ${v.to.slice(0, 8)}`, diff); return { message: '已比较提交', stdout: `${v.from}\n${v.to}`, stderr: '' }; } });
+      execute: async (v) => { if (v.from === v.to) throw { message: '请选择两个不同的提交' }; const diff = file ? await api.compareFile(repo.path, v.from, v.to, file) : await api.compare(repo.path, v.from, v.to); review(repo.path, `比较 ${file ? `${file} · ` : ''}${v.from.slice(0, 8)} → ${v.to.slice(0, 8)}`, diff); return { message: '已比较提交', stdout: `${v.from}\n${v.to}`, stderr: '' }; } });
   };
   const navigate = (commit: Commit, direction: 'parents' | 'children') => {
     if (!repo) return;
     void perform('查找关联提交', async () => {
       const related = (await api.related(repo.path, commit.hash))[direction];
       if (!related.length) throw { message: direction === 'parents' ? '此提交没有父级' : '没有可见的子级提交' };
-      if (related.length === 1) { browse(related[0].hash, `提交 ${related[0].hash.slice(0, 8)}`); select(related[0], [related[0].hash]); }
-      else ask({ refreshRepository: false, title: direction === 'parents' ? '选择父级提交' : '选择子级提交', fields: [{ key: 'hash', label: '提交', value: related[0].hash, options: related.map((c) => ({ value: c.hash, label: `${c.hash.slice(0, 8)} · ${c.subject}` })) }], confirmAction: '定位', execute: async (v) => { const target = related.find((c) => c.hash === v.hash)!; browse(target.hash, `提交 ${target.hash.slice(0, 8)}`); select(target, [target.hash]); return { message: '已定位提交', stdout: target.hash, stderr: '' }; } });
+      if (related.length === 1) { browse(related[0].hash, `提交 ${related[0].hash.slice(0, 8)}`); showCommit(related[0], [related[0].hash]); }
+      else ask({ refreshRepository: false, title: direction === 'parents' ? '选择父级提交' : '选择子级提交', fields: [{ key: 'hash', label: '提交', value: related[0].hash, options: related.map((c) => ({ value: c.hash, label: `${c.hash.slice(0, 8)} · ${c.subject}` })) }], confirmAction: '定位', execute: async (v) => { const target = related.find((c) => c.hash === v.hash)!; browse(target.hash, `提交 ${target.hash.slice(0, 8)}`); showCommit(target, [target.hash]); return { message: '已定位提交', stdout: target.hash, stderr: '' }; } });
       return { message: '已查找关联提交', stdout: '', stderr: '' };
     }, { refreshRepository: false });
   };
@@ -139,6 +141,14 @@ export function useGitActions({ runGitTask, repository: repo, commits, selectedH
     const hashes = selectedHashes.includes(commit.hash) ? selectedHashes : [commit.hash];
     select(commit, hashes);
     const chosen = commits.filter((c) => hashes.includes(c.hash));
+    if (fileHistory && !fileHistory.directory) {
+      setContext({ x: event.clientX, y: event.clientY, items: [
+        { label: '查看提交详情', action: () => showCommit(commit, hashes) },
+        { label: '比较', disabled: commits.length < 2, action: () => compare(commit, chosen, fileHistory.path) },
+        { label: '比较提交', disabled: commits.length < 2, action: () => compare(commit, chosen) },
+      ] });
+      return;
+    }
     const target = { expectedBranch: repo.branch, expectedHead: repo.head };
     const canChangeBranch = !repo.detached && Boolean(repo.head) && !isOperating;
     const otherBranch = (revision?.startsWith('refs/heads/') || revision?.startsWith('refs/remotes/')) && revision !== `refs/heads/${repo.branch}`;
@@ -152,7 +162,7 @@ export function useGitActions({ runGitTask, repository: repo, commits, selectedH
       execute: (v) => historyTask(repo.path, kind === 'revert' ? '还原提交' : '挑拣提交', { kind, commit: commit.hash, mainline: v.mainline ? Number(v.mainline) : null, ...target }) });
     const items = (inCurrentHistory: boolean): ContextAction[] => [
       { label: '签出（分离 HEAD）', disabled: isOperating, action: () => confirm('签出提交', '签出', `签出 ${commit.hash}，进入分离 HEAD 状态。若需要保留后续新提交，请创建分支。`, { kind: 'checkout', commit: commit.hash }) },
-      { label: '查看提交详细信息', action: () => select(commit, hashes) },
+      { label: '查看提交详情', action: () => showCommit(commit, hashes) },
       { label: '比较提交', disabled: commits.length < 2, action: () => compare(commit, chosen) },
       { label: '-' },
       { label: '新建分支', disabled: isOperating, action: () => createBranch(commit.hash) },

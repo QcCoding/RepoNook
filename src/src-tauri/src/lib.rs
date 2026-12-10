@@ -53,6 +53,8 @@ pub fn run() {
             commands::save_conflict,
             commands::stage_conflict,
             commands::get_directory,
+            commands::get_directory_children,
+            commands::get_changed_files,
             commands::read_file,
             commands::save_worktree_file,
             commands::read_file_preview,

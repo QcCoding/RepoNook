@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { startTransition, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
+import { directoryCache, directoryChildrenCache, directoryCacheKey, readDirectory } from '../lib/secondary-cache';
 import { createPortal } from 'react-dom';
 import { QuickOpen } from './QuickOpen';
 import type { MouseEvent, ReactNode } from 'react';
@@ -18,35 +20,73 @@ interface Props {
 }
 
 export function Directory({ quickOpen, onCloseQuick, repository, revision, visible, locked, collapsed, onToggle, onOpen, onHistory, onCompare, onIgnore, onBlame }: Props) {
+  const localRevision = useContext(LocalUpdateContext);
   const [context, setContext] = useState<ContextState | null>(null);
   const [selected, setSelected] = useState('');
-  const [children, setChildren] = useState<Map<string, DirectoryEntry[]> | null>(null);
-  const [error, setError] = useState('');
+  const [children, setChildren] = useState<Map<string, DirectoryEntry[]> | null>(() => {
+    const root = directoryChildrenCache.peek(directoryCacheKey(repository.path, ''));
+    return root ? new Map([['', root]]) : null;
+  });
+  const [quickChildren, setQuickChildren] = useState(() => directoryCache.peek(repository.path)?.children ?? null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [quickError, setQuickError] = useState('');
   const [retry, setRetry] = useState(0);
   const close = useCallback(() => setContext(null), []);
   const statuses = useMemo(() => new Map(repository.files.map((file) => [file.path, fileCode(file, file.staged && !file.unstaged)])), [repository.files]);
   useEffect(() => { setContext(null); }, [revision, locked, visible]);
-  useEffect(() => {
-    let active = true;
-    setError('');
-    void api.directory(repository.path).then((entries) => {
-      if (!active) return;
-      const byParent = new Map<string, DirectoryEntry[]>();
-      for (const entry of entries) {
-        const parent = entry.path.substring(0, entry.path.lastIndexOf('/'));
-        const siblings = byParent.get(parent);
-        if (siblings) siblings.push(entry);
-        else byParent.set(parent, [entry]);
+  const wanted = useMemo(() => {
+    const result: string[] = [];
+    const visit = (directory: string) => {
+      result.push(directory);
+      for (const entry of children?.get(directory) ?? []) {
+        if (entry.expandable && collapsed[entry.path] === false) visit(entry.path);
       }
-      setChildren(byParent);
-    }).catch((reason: unknown) => { if (active) setError(asError(reason).message); });
-    return () => { active = false; };
-  }, [repository.path, revision, retry]);
+    };
+    if (collapsed[''] !== true) visit('');
+    return JSON.stringify(result);
+  }, [children, collapsed]);
+  useEffect(() => {
+    if (!visible || locked) return;
+    let active = true;
+    const directories: string[] = JSON.parse(wanted);
+    const update = (directory: string, entries: DirectoryEntry[]) => setChildren(previous => {
+      const next = retainEqual(previous?.get(directory), entries);
+      return previous?.get(directory) === next ? previous : new Map(previous).set(directory, next!);
+    });
+    for (const directory of directories) {
+      const cached = directoryChildrenCache.peek(directoryCacheKey(repository.path, directory));
+      if (cached) update(directory, cached);
+    }
+    const timer = window.setTimeout(() => { void (async () => {
+      for (const directory of directories) {
+        if (!active) return;
+        try {
+          const entries = await directoryChildrenCache.read(directoryCacheKey(repository.path, directory), `${revision}:${localRevision}:${retry}`,
+            () => api.directoryChildren(repository.path, directory));
+          if (active) startTransition(() => { update(directory, entries); setErrors(previous => previous[directory] ? { ...previous, [directory]: '' } : previous); });
+        } catch (reason) { if (active) setErrors(previous => ({ ...previous, [directory]: asError(reason).message })); }
+      }
+    })(); }, localRevision ? 400 : 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [repository.path, revision, retry, localRevision, visible, locked, wanted]);
+  useEffect(() => {
+    if (!quickOpen || locked) return;
+    let active = true;
+    const cached = directoryCache.peek(repository.path);
+    if (cached) setQuickChildren(cached.children);
+    const timer = window.setTimeout(() => {
+      void directoryCache.read(repository.path, `${revision}:${localRevision}:${retry}`, () => readDirectory(repository.path)).then(snapshot => {
+        if (active) startTransition(() => { setQuickChildren(snapshot.children); setQuickError(''); });
+      }).catch(reason => { if (active) setQuickError(asError(reason).message); });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [repository.path, revision, retry, localRevision, quickOpen, locked]);
   const readError = (message: string) => <p className="panel-hint" role="alert">{message} <button className="text-button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>;
   const renderChildren = (directory: string, depth: number): ReactNode => {
     if (!children) return null;
     const entries = children.get(directory);
-    if (!entries) return <p className="panel-hint">此目录为空。</p>;
+    if (!entries) return null;
+    if (!entries.length) return <p className="panel-hint">此目录为空。</p>;
     return entries.map((item) => {
       const status = statuses.get(item.path) ?? '';
       const entry = { ...item, status, canCompare: !item.directory && item.canIgnore && (status === 'A' || status === 'M' || status === '?') };
@@ -58,7 +98,7 @@ export function Directory({ quickOpen, onCloseQuick, repository, revision, visib
           {entry.expandable ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : <span className="tree-arrow-spacer" />}
           {entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}<span className={`ellipsis ${status ? `directory-status status-${status}` : ''}`}>{entry.name}</span>{entry.ignored && !status ? <span className="directory-ignored-label">已忽略</span> : <span className={`file-status status-${status}`}>{status}</span>}
         </button>
-        {expanded && <div role="group">{entry.readError ? readError(entry.readError) : renderChildren(entry.path, depth + 1)}</div>}
+        {expanded && <div role="group">{(entry.readError || errors[entry.path]) && readError(entry.readError || errors[entry.path])}{renderChildren(entry.path, depth + 1)}</div>}
       </div>;
     });
   };
@@ -79,8 +119,8 @@ export function Directory({ quickOpen, onCloseQuick, repository, revision, visib
     <div className="directory-hint">当前工作目录 · 包含已忽略文件</div>
     <div className="file-tree" role="tree" aria-label="仓库目录树"><div role="treeitem" aria-expanded={expanded}>
       <button className="file-tree-folder" title={repository.path} aria-label={`文件夹 ${repository.path}`} aria-expanded={expanded} onClick={() => onToggle('')}><span>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span><FolderGit2 size={15} /><span className="ellipsis">{repository.path}</span></button>
-      {error && readError(error)}
+      {errors[''] && readError(errors[''])}
       {expanded && <div role="group">{renderChildren('', 1)}</div>}
     </div></div>{visible && context && <ContextMenu state={context} onClose={close} />}
-  </div>{quickOpen && createPortal(<QuickOpen childrenByPath={children} error={error} onClose={onCloseQuick} onOpen={(entry) => { onCloseQuick(); onOpen(entry); }} />, document.body)}</>;
+  </div>{quickOpen && createPortal(<QuickOpen childrenByPath={quickChildren} error={quickError} onClose={onCloseQuick} onOpen={(entry) => { onCloseQuick(); onOpen(entry); }} />, document.body)}</>;
 }

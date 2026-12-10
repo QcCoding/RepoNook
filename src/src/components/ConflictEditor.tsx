@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { defaultKeymap, history, historyKeymap, invertedEffects } from '@codemirror/commands';
 import { Compartment, EditorState } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view';
@@ -22,12 +23,18 @@ const sideLabels = { theirs: '传入', ours: '当前' } as const;
 const lineCount = (text: string) => text.split('\n').length - Number(text.endsWith('\n'));
 
 export function ConflictEditor(props: Props) {
+  const localRevision = useContext(LocalUpdateContext);
   const { repository, file, active, locked, onDirty, onEdit, onDiscardDraft } = props;
   const [conflict, setConflict] = useState<ConflictFile | null>(null);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
+  const [notice, setNotice] = useState('');
+  const dirty = useRef(false);
+  const latestConflict = useRef(conflict);
+  latestConflict.current = conflict;
   const reload = () => onDiscardDraft(() => {
     onDirty(false);
+    dirty.current = false;
     setConflict(null);
     setError('');
     setRevision(value => value + 1);
@@ -36,13 +43,19 @@ export function ConflictEditor(props: Props) {
   useEffect(() => {
     let current = true;
     void api.conflict(repository, file).then(value => {
-      if (current) setConflict(value);
+      if (!current) return;
+      setError(''); setNotice('');
+      if (dirty.current) {
+        if (retainEqual(latestConflict.current, value) !== latestConflict.current) setNotice('冲突文件已在外部变化，已保留未保存的合并结果。可通过“重新读取”获取最新内容。');
+        return;
+      }
+      setConflict(previous => retainEqual(previous, value));
     }).catch((reason: unknown) => { if (current) setError(asError(reason).message); });
     return () => { current = false; };
-  }, [repository, file, revision]);
+  }, [repository, file, revision, localRevision]);
 
   return <section className="conflict-editor" hidden={!active} aria-label="合并编辑器">
-    {conflict ? <MergeEditor {...props} conflict={conflict} onReload={reload} />
+    {conflict ? <MergeEditor {...props} stale={Boolean(error || notice)} onDirty={value => { dirty.current = value; onDirty(value); }} conflict={conflict} onReload={reload} />
       : <div className="empty-state">{error ? <>
         <h3>无法打开冲突</h3><p role="alert">{error}</p>
         <div className="merge-controls">
@@ -50,11 +63,12 @@ export function ConflictEditor(props: Props) {
           {onEdit && <button disabled={locked} onClick={onEdit}>外部编辑器</button>}
         </div>
       </> : <p>正在读取冲突版本…</p>}</div>}
+    {conflict && (notice || error) && <div className="inline-notice" role="status">{notice || `${error}，当前保留上次读取的内容。`}</div>}
   </section>;
 }
 
-function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onResolved, onEdit, perform, conflict, onReload }:
-  Props & { conflict: ConflictFile; onReload: () => void }) {
+function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onResolved, onEdit, perform, conflict, onReload, stale }:
+  Props & { conflict: ConflictFile; onReload: () => void; stale: boolean }) {
   const original = conflict.result ?? '';
   const blocks = useMemo(() => conflictBlocks(original, conflict.markerSize).map(block => ({
     ...block, lines: Math.max(1, lineCount(block.ours), lineCount(block.theirs)),
@@ -99,7 +113,21 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
     });
     editor.current = view;
     return () => { view.destroy(); editor.current = null; };
-  }, [original, initialRanges, readOnly]);
+  }, [readOnly]);
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view) return;
+    const top = view.scrollDOM.scrollTop; const left = view.scrollDOM.scrollLeft;
+    if (view.state.doc.toString() !== original) view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: original },
+      selection: { anchor: Math.min(view.state.selection.main.anchor, original.length), head: Math.min(view.state.selection.main.head, original.length) },
+      effects: setConflictRanges.of(initialRanges),
+    });
+    else view.dispatch({ effects: setConflictRanges.of(initialRanges) });
+    view.scrollDOM.scrollTop = top; view.scrollDOM.scrollLeft = left;
+    setDraft({ text: original, ranges: initialRanges }); setSaved(conflict); setDeleted(conflict.result === null);
+    setPosition(previous => Math.min(previous, Math.max(0, blocks.length - 1)));
+  }, [conflict, original, initialRanges, blocks.length]);
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: readOnly.reconfigure([
       EditorState.readOnly.of(locked || deleted), EditorView.editable.of(!locked && !deleted),
@@ -131,7 +159,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
     }
   };
   const accept = () => {
-    if (locked || remaining) return;
+    if (locked || remaining || stale) return;
     void perform('接受合并', async () => {
       const value = dirty ? await api.saveConflict(repository, file, saved.fingerprint, result) : saved;
       setSaved({ ...value, result });
@@ -145,7 +173,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
         <strong className="ellipsis" title={file}>{file}</strong><span className="spacer" />
         {onEdit && <button disabled={locked || dirty} onClick={onEdit}>外部编辑器</button>}
         <button disabled={locked} onClick={onReload}>重新读取</button>
-        <button className="primary" disabled={locked || remaining > 0} onClick={accept}><Check size={14} />接受合并</button>
+        <button className="primary" disabled={locked || remaining > 0 || stale} onClick={accept}><Check size={14} />接受合并</button>
       </div>
       <div className="merge-controls">
         <button className="icon-button" aria-label="上一处" title="上一处" disabled={blocks.length < 2}

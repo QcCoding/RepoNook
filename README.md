@@ -52,3 +52,9 @@ Tauri 会自动启动 Vite 并打开桌面窗口。若只需预览界面，可�
 | `cargo test --manifest-path src-tauri/Cargo.toml` | 运行 Rust 后端测试 |
 | `npm run build` | 检查类型并生成前端静态资源到 `dist/` |
 | `npm run tauri -- build` | 构建前端并打包当前平台的桌面应用，默认产物位于 `src-tauri/target/release/bundle/` |
+
+在 Windows 上，也可从根目录运行 `./release.ps1`，生成可执行文件和 NSIS 安装包到 `artifacts/<版本号>/`，并附带包含 SHA-256 的 `release.json`。
+
+发布版本使用执行时的本地时间，格式为 `1.0.0.yyMMddHH`，例如 `1.0.0.26121014`。Tauri 内部使用兼容的 `1.0.0+build.26121014`，因为 Tauri 要求 SemVer，且 Windows 原生版本字段无法容纳八位日期数字。脚本通过临时配置传入版本，不修改项目版本文件。
+
+使用 `./release.ps1 -DryRun` 可预览版本和输出路径；`-NoBundle` 只构建可执行文件；`-BuildTime '2026-12-10T14:00:00'` 可指定版本时间。同一小时内重复构建使用相同发布版本，并覆盖对应产物。

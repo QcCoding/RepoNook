@@ -1,4 +1,5 @@
-import Markdown from 'react-markdown';
+import { useMemo } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { previewType } from '../lib/file-preview';
 import { ImagePreview } from './ImagePreview';
@@ -15,11 +16,12 @@ function localImage(file: string, src?: string | Blob) {
 }
 
 export default function MarkdownPreview({ repository, file, content }: { repository: string; file: string; content: string }) {
-  return <div className="document-preview markdown-preview"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
+  const components = useMemo<Components>(() => ({
     img: ({ src, alt }) => {
       const path = localImage(file, src);
       return path ? <ImagePreview repository={repository} file={path} alt={alt ?? path} /> : <span>{alt}</span>;
     },
     a: ({ href, children }) => <span className="markdown-link" title={href}>{children}</span>,
-  }}>{content}</Markdown></div>;
+  }), [repository, file]);
+  return <div className="document-preview markdown-preview"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>{content}</Markdown></div>;
 }
