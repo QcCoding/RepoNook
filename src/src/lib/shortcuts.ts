@@ -7,6 +7,7 @@ export const shortcutActions = {
   submit: ['提交更改', 'Mod+Enter'],
   openTerminal: ['打开命令行', 'Mod+Backquote'],
   saveFile: ['保存当前文件', 'Mod+S'],
+  find: ['查找文本', 'Mod+F'],
   previousDiff: ['上一处差异', 'Shift+F8'],
   nextDiff: ['下一处差异', 'F8'],
   selectChanges: ['全选当前组变更', 'Mod+A'],
@@ -84,6 +85,12 @@ export function readShortcuts(saved: unknown): Shortcuts {
       validShortcut(id, key, parts))) {
       result[id] = value;
     }
+  }
+  // Existing installations may already assign Ctrl+F to another action.
+  // Give the newly introduced action a free binding instead of resetting saved shortcuts.
+  if (!Object.hasOwn(saved, 'find') && shortcutConflict(result, 'find')) {
+    const candidates = ['Ctrl+Shift+F', 'Ctrl+Alt+F', ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`)];
+    result.find = candidates.find(find => !shortcutConflict({ ...result, find }, 'find'))!;
   }
   return shortcutIds.some((id) => shortcutConflict(result, id)) ? { ...defaultShortcuts } : result;
 }

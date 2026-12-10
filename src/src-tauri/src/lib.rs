@@ -20,6 +20,27 @@ pub fn run() {
         .manage(terminal::TerminalState::default())
         .setup(|app| {
             settings::load(app.handle());
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                    use windows_core::Interface;
+                    // Disable WebView accelerators, while leaving editing shortcuts and
+                    // DOM keyboard events available to the application's own handlers.
+                    let configure = || -> windows_core::Result<()> {
+                        unsafe {
+                            let settings = webview.controller().CoreWebView2()?.Settings()?;
+                            settings.cast::<ICoreWebView2Settings3>()?
+                                .SetAreBrowserAcceleratorKeysEnabled(false)?;
+                            settings.SetAreDefaultContextMenusEnabled(false)?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(error) = configure() {
+                        eprintln!("Failed to disable WebView browser shortcuts: {error}");
+                    }
+                })?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

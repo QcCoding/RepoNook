@@ -8,6 +8,8 @@ import type { DiffFold, SplitDiffRow } from '../lib/display';
 import type { PresentedSection } from '../lib/diff-presentation';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 import { normalizeLines, restoreLineEndings, type SaveFile } from './FileEditor';
+import { searchRanges } from '../lib/diff-search';
+import type { TextMatch } from '../lib/use-text-search';
 
 const additionMarker = new class extends GutterMarker {
   toDOM() { return document.createTextNode('+'); }
@@ -102,6 +104,7 @@ function buildDecorations(doc: Text, rows: SplitDiffRow[], presentation: Present
 }
 
 interface Props {
+  findQuery?: string; findCurrent?: TextMatch; findRequest?: number; onChange?: (value: string) => void;
   file: string; original: string; rows: SplitDiffRow[]; folds: DiffFold[]; presentation?: PresentedSection; active: number;
   busy: boolean; hidden: boolean; dirty: boolean; onSave: SaveFile; onDirty: (dirty: boolean) => void; saveRef?: Ref<() => void>;
 }
@@ -113,6 +116,7 @@ export function DiffEditor(props: Props) {
   const latest = useRef({ ...props, saveShortcut: shortcuts.saveFile });
   const readOnly = useRef(new Compartment()).current;
   const decorations = useRef(new Compartment()).current;
+  const searchDecorations = useRef(new Compartment()).current;
   useLayoutEffect(() => { latest.current = { ...props, saveShortcut: shortcuts.saveFile }; });
   const save = useCallback(() => {
     const { file, original, busy, onSave, onDirty } = latest.current;
@@ -129,9 +133,10 @@ export function DiffEditor(props: Props) {
       extensions: [
         history(), lineNumbers(), drawSelection(), EditorState.tabSize.of(4),
         EditorView.contentAttributes.of({ 'aria-label': '编辑当前内容', spellcheck: 'false' }),
-        readOnly.of([]), decorations.of([]), foldedLines, protectFoldedLines,
+        readOnly.of([]), decorations.of([]), searchDecorations.of([]), foldedLines, protectFoldedLines,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of((update) => {
+          if (update.docChanged) latest.current.onChange?.(update.state.doc.toString());
           if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(Transaction.addToHistory) === false)) {
             latest.current.onDirty(update.state.doc.toString() !== normalizeLines(latest.current.original));
           }
@@ -148,7 +153,7 @@ export function DiffEditor(props: Props) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => { window.removeEventListener('keydown', onKeyDown, true); view.destroy(); editor.current = null; };
-  }, [decorations, readOnly, save]);
+  }, [decorations, readOnly, searchDecorations, save]);
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: readOnly.reconfigure([
       EditorState.readOnly.of(props.busy),
@@ -198,5 +203,22 @@ export function DiffEditor(props: Props) {
     ));
     view.dispatch({ effects: updateFolds.of({ ranges: Decoration.set(ranges) }) });
   }, [original, rows, folds, dirty]);
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view) return;
+    const query = props.findQuery ?? '';
+    const current = props.findCurrent;
+    const marks = (text: string) => Decoration.set(searchRanges(text, query).map(range =>
+      Decoration.mark({ class: `text-search-match${current?.start === range.start && current.end === range.end ? ' text-search-current' : ''}` }).range(range.start, range.end)));
+    const field = StateField.define<DecorationSet>({
+      create: () => marks(view.state.doc.toString()),
+      update: (value, transaction) => transaction.docChanged ? marks(transaction.state.doc.toString()) : value,
+      provide: field => EditorView.decorations.from(field),
+    });
+    view.dispatch({ effects: searchDecorations.reconfigure(query ? [field] : []) });
+    if (current && current.end <= view.state.doc.length && !view.hasFocus) {
+      view.dispatch({ effects: EditorView.scrollIntoView(current.start, { y: 'center', x: 'center' }) });
+    }
+  }, [props.findQuery, props.findCurrent, props.findRequest, searchDecorations]);
   return <div ref={host} className="diff-editor code-syntax" />;
 }

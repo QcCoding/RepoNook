@@ -628,6 +628,14 @@ button.primary:hover:not(:disabled) { background: var(--blue-hover); }
 .file-editor-input > textarea::selection { color: transparent; background: color-mix(in srgb, var(--brand) 32%, transparent); }
 .file-editor-input:focus-within { box-shadow: inset 0 0 0 1px var(--border); }
 .file-editor-actions, .pdf-pagination { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); }
+.file-editor, .diff-view, .document-view { position: relative; }
+.text-search-bar { position: absolute; top: 8px; right: 16px; z-index: 12; display: flex; align-items: center; gap: 5px; width: min(390px, calc(100% - 24px)); padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg); box-shadow: 0 4px 16px #0003; }
+.diff-view > .text-search-bar, .document-view > .text-search-bar { top: 44px; }
+.text-search-bar input { min-width: 30px; flex: 1; width: 0; padding: 4px 6px; }
+.text-search-count { flex-shrink: 0; min-width: 48px; font-size: 12px; color: var(--muted); text-align: center; }
+.text-search-bar .icon-button { flex-shrink: 0; }
+.code-syntax .text-search-match { background: color-mix(in srgb, var(--brand) 24%, transparent); border-radius: 2px; }
+.code-syntax .text-search-current { background: color-mix(in srgb, var(--brand) 48%, transparent); outline: 1px solid var(--brand); }
 .checkout-options { border: 0; margin: 0; padding: 0; display: grid; gap: 12px; }
 .checkout-options label { display: grid; gap: 8px; grid-template-columns: auto 1fr; align-items: start; }
 .checkout-options input { width: 14px; height: 14px; margin: 3px 0 0; padding: 0; accent-color: var(--brand); }

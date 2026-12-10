@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { Eye, FileCode2, FileWarning, LoaderCircle, Pencil } from 'lucide-react';
 import { api, asError } from '../lib/api';
@@ -8,6 +8,9 @@ import { highlightFile } from '../lib/diff-presentation';
 import { previewType } from '../lib/file-preview';
 import { FileEditor, normalizeLines, type SaveFile } from './FileEditor';
 import { ImagePreview } from './ImagePreview';
+import { highlightText, useTextSearch } from '../lib/use-text-search';
+import { TextSearchBar } from './TextSearchBar';
+import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 
 const MarkdownPreview = lazy(() => import('./MarkdownPreview'));
 const PdfPreview = lazy(() => import('./PdfPreview'));
@@ -23,6 +26,8 @@ interface Props {
 
 export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, selection, hidden, onHistory, onEdit, busy, onDirty, onSave, saveRef }: Props) {
   const localRevision = useContext(LocalUpdateContext);
+  const shortcuts = useContext(ShortcutContext);
+  const [findRequest, setFindRequest] = useState(0);
   const [content, setContent] = useState<FileDiff | null>(null);
   const [blame, setBlame] = useState<BlameResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,17 +69,38 @@ export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, sel
     const text = normalizeLines(content.content).replace(/\n$/, '');
     return text ? highlightFile(selection.path, text) : [];
   }, [selection, content]);
+  const editable = content && !content.binary && !content.truncated;
+  const showPreview = sourceAvailable ? markdown && preview && editable : true;
+  const segments = useMemo(() => blame ? blame.lines.slice(0, MAX_VISIBLE_LINES).map((line, index) => ({ id: String(index), text: line.content }))
+    : sourceLines.slice(0, MAX_VISIBLE_LINES).map((line, index) => ({ id: String(index), text: line.map(span => span.text).join('') })), [blame, sourceLines]);
+  const search = useTextSearch(segments, `${repositoryPath}:${selection?.path}:${selection?.mode}`, !hidden && !editable && !showPreview && segments.length > 0);
+  useLayoutEffect(() => {
+    search.host.current?.querySelector('.text-search-current')?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+  }, [search.current, search.request]);
+  useEffect(() => {
+    if (!showPreview || !markdown || hidden) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]') || event.target instanceof Element && event.target.closest('.terminal-pane') ||
+        !matchesShortcut(event, shortcuts.find)) return;
+      event.preventDefault(); event.stopPropagation();
+      setPreview(false); setFindRequest(value => value + 1);
+    };
+    window.addEventListener('keydown', keydown, true);
+    return () => window.removeEventListener('keydown', keydown, true);
+  }, [showPreview, markdown, hidden, shortcuts.find]);
+  const renderText = (spans: { text: string; className: string }[], index: number) => highlightText(spans,
+    search.open ? search.query : '', search.current?.segment === String(index) ? search.current : undefined)
+    .map((span, token) => <span key={token} className={span.className || undefined}>{span.text}</span>);
   if (!selection) return null;
   const { path: file, mode } = selection;
   const limited = sourceLines.length > MAX_VISIBLE_LINES || (blame?.lines.length ?? 0) > MAX_VISIBLE_LINES;
-  const editable = content && !content.binary && !content.truncated;
-  const showPreview = sourceAvailable ? markdown && preview && editable : true;
-  return <section className="document-view" hidden={hidden} aria-label={mode === 'blame' ? '文件批注' : '文件内容'}>
+  return <section ref={search.host} className="document-view" hidden={hidden} aria-label={mode === 'blame' ? '文件批注' : '文件内容'} tabIndex={-1}>
+    <TextSearchBar search={search} />
     <div className="document-toolbar"><FileCode2 size={15} /><strong className="ellipsis" title={file}>{file}</strong><span className="tag">{mode === 'blame' ? 'Git Blame · 当前内容' : '工作目录'}</span><span className="spacer" />
       {onEdit && <button onClick={onEdit}>在外部编辑器中打开</button>}
       {markdown && editable && <button onClick={() => setPreview(!preview)}>{preview ? <Pencil size={14} /> : <Eye size={14} />}{preview ? '源码' : '预览'}</button>}
     </div>
-    {editable && <FileEditor file={file} original={content.content} label="编辑文件内容" busy={busy} hidden={Boolean(showPreview)} autoFocus={!hidden} onDirty={value => { dirty.current = value; onDirty(value); }} onSave={onSave} saveRef={saveRef}
+    {editable && <FileEditor file={file} original={content.content} label="编辑文件内容" busy={busy} hidden={Boolean(showPreview)} autoFocus={!hidden} onDirty={value => { dirty.current = value; onDirty(value); }} onSave={onSave} saveRef={saveRef} findRequest={findRequest}
       onChange={markdown ? setDraft : undefined} onSaved={(value) => { setNotice(''); setContent({ ...content, content: value }); }} />}
     {showPreview ? <Suspense fallback={<p className="panel-hint" role="status">正在加载预览…</p>}>
         {markdown && content ? <MarkdownPreview repository={repositoryPath} file={file} content={draft ?? content.content} />
@@ -83,9 +109,9 @@ export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, sel
       </Suspense>
       : editable ? null : loading ? <div className="empty-state"><LoaderCircle className="spin" size={28} /><p>正在读取文件{mode === 'blame' ? '批注' : '内容'}…</p></div>
       : (error && !content && !blame) || content?.binary ? <div className="empty-state"><FileWarning size={30} /><p>{error || '二进制或非 UTF-8 文件，无法显示为文本。'}</p></div>
-      : <div className="document-content code-syntax">{blame ? blame.lines.slice(0, MAX_VISIBLE_LINES).map((line) => <div className="source-line blame-line" key={line.line}>
-        <button className="blame-origin" disabled={/^0+$/.test(line.hash)} title={`${line.author}\n${line.summary}\n${line.hash}`} onClick={() => onHistory(line.hash, `批注提交 ${line.hash.slice(0, 8)}`)}><code>{/^0+$/.test(line.hash) ? '未提交' : line.hash.slice(0, 8)}</code><span className="ellipsis">{line.author}</span><time>{/^0+$/.test(line.hash) ? '' : formatDate(new Date(line.time * 1000).toISOString())}</time></button><span className="line-number">{line.line}</span><code>{line.content || ' '}</code>
-      </div>) : sourceLines.slice(0, MAX_VISIBLE_LINES).map((line, index) => <div className="source-line" key={index}><span className="line-number">{index + 1}</span><code>{line.length ? line.map((span, token) => span.className ? <span key={token} className={span.className}>{span.text}</span> : span.text) : ' '}</code></div>)}{!sourceLines.length && !blame?.lines.length && <p className="panel-hint">文件为空。</p>}</div>}
+      : <div className="document-content code-syntax">{blame ? blame.lines.slice(0, MAX_VISIBLE_LINES).map((line, index) => <div className="source-line blame-line" key={line.line}>
+        <button className="blame-origin" disabled={/^0+$/.test(line.hash)} title={`${line.author}\n${line.summary}\n${line.hash}`} onClick={() => onHistory(line.hash, `批注提交 ${line.hash.slice(0, 8)}`)}><code>{/^0+$/.test(line.hash) ? '未提交' : line.hash.slice(0, 8)}</code><span className="ellipsis">{line.author}</span><time>{/^0+$/.test(line.hash) ? '' : formatDate(new Date(line.time * 1000).toISOString())}</time></button><span className="line-number">{line.line}</span><code>{renderText([{ text: line.content || ' ', className: '' }], index)}</code>
+      </div>) : sourceLines.slice(0, MAX_VISIBLE_LINES).map((line, index) => <div className="source-line" key={index}><span className="line-number">{index + 1}</span><code>{line.length ? renderText(line, index) : ' '}</code></div>)}{!sourceLines.length && !blame?.lines.length && <p className="panel-hint">文件为空。</p>}</div>}
     {!editable && !showPreview && (content?.truncated || limited) && <div className="inline-notice">文件较大，此处最多显示 1 MiB / {MAX_VISIBLE_LINES} 行。</div>}
     {error && (content || blame) && <div className="inline-notice" role="status">{error}，当前保留上次读取的内容。</div>}
     {notice && <div className="inline-notice" role="status">{notice}</div>}
