@@ -1,7 +1,8 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { ArrowDown, ArrowUp, FileCode2, FileWarning, LoaderCircle, Plus, Undo2 } from 'lucide-react';
-import type { FileDiff, FileSelection } from '../types';
-import { diffFolds, displayDiffSections } from '../lib/display';
+import type { FileDiff, FileSelection, LineHistoryEntry } from '../types';
+import { diffFolds, displayDiffSections, parseDiffSections } from '../lib/display';
+import { rightDiffContent } from '../lib/line-history';
 import type { DiffFold, SplitDiffRow } from '../lib/display';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 import { DiffHorizontalScrollbars } from './DiffHorizontalScrollbars';
@@ -12,6 +13,7 @@ import { normalizeLines, type SaveFile } from './FileEditor';
 import { DiffEditor } from './DiffEditor';
 import { highlightText, useTextSearch, type TextMatch } from '../lib/use-text-search';
 import { TextSearchBar } from './TextSearchBar';
+import { LineHistoryAnnotation, type LineHistoryProps } from './LineHistory';
 
 const rowHeight = 23;
 const noExpandedFolds = new Set<string>();
@@ -19,6 +21,7 @@ type VisibleRow = number | DiffFold;
 const foldKey = (section: number, fold: DiffFold) => `${section}:${fold.from}:${fold.to}`;
 
 interface SplitProps {
+  lineHistory?: LineHistoryProps & { file: string }; historyContent: string; historyActive: boolean; onHistoryFocus: (right: boolean) => void;
   rows: SplitDiffRow[]; visibleRows: VisibleRow[]; folds: DiffFold[]; onExpand: (fold: DiffFold) => void;
   leftLabel: string; rightLabel: string;
   onStageHunk?: (row: number) => void; onDiscardHunk?: (row: number) => void;
@@ -27,16 +30,37 @@ interface SplitProps {
   searchQuery?: string;
   findQuery?: string; findCurrent?: TextMatch; sectionIndex: number;
   onEditorChange?: (value: string) => void; findRequest?: number;
+  targetLine?: number; targetSide?: 'left' | 'right';
   editor?: { file: string; original: string; onSave: SaveFile; onDirty: (dirty: boolean) => void; busy: boolean; hidden: boolean; dirty: boolean; saveRef?: Ref<() => void> };
   draftRevision?: number;
 }
 
-function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision, searchQuery = '', findQuery = '', findCurrent, sectionIndex, onEditorChange, findRequest }: SplitProps) {
+function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision, searchQuery = '', findQuery = '', findCurrent, sectionIndex, onEditorChange, findRequest, targetLine, targetSide = 'right', lineHistory, historyContent, historyActive, onHistoryFocus }: SplitProps) {
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const panes = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState(0);
   const [hoveredHunk, setHoveredHunk] = useState<number | null>(null);
+  const [historyRow, setHistoryRow] = useState<number | null>(null);
+  const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
+  const currentLine = historyRow === null ? undefined : rows[historyRow]?.right?.newNumber ?? undefined;
+  const selectHistoryRow = (index: number) => { setHistoryRow(index); onHistoryFocus(true); };
+  const navigateHistory = (event: React.KeyboardEvent) => {
+    if (!lineHistory || editor || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.altKey || event.metaKey) return;
+    const available = visibleRows.filter((row): row is number => typeof row === 'number' && Boolean(rows[row].right?.newNumber));
+    if (!available.length) return;
+    event.preventDefault();
+    const current = historyRow === null ? -1 : available.indexOf(historyRow);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? available.length - 1
+      : Math.max(0, Math.min(available.length - 1, current + (event.key === 'ArrowUp' ? -1 : 1)));
+    const index = available[next];
+    selectHistoryRow(index);
+    const scroller = panes.current?.closest<HTMLElement>('.diff-scroll');
+    if (scroller) {
+      const top = (panes.current?.offsetTop ?? 0) + visibleRows.indexOf(index) * rowHeight;
+      if (top < scroller.scrollTop || top + rowHeight > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = Math.max(0, top - scroller.clientHeight / 2);
+    }
+  };
   const blockStarts = useMemo(() => {
     const seen = new Set<number>();
     const starts = new Map<number, number>();
@@ -58,7 +82,11 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
       const index = Math.floor((event.clientY - event.currentTarget.getBoundingClientRect().top) / rowHeight);
       const row = visibleRows[index];
       setHoveredHunk(typeof row === 'number' ? rows[row].hunk : null);
-    }} onMouseLeave={() => setHoveredHunk(null)}>{(['left', 'right'] as const).map((side) => <div className="diff-pane" key={side} ref={side === 'left' ? left : right} aria-label={side === 'left' ? '旧版本' : '新版本'} onScroll={(event) => {
+    }} onMouseLeave={() => setHoveredHunk(null)}>{(['left', 'right'] as const).map((side) => <div className="diff-pane" key={side} ref={side === 'left' ? left : right} aria-label={side === 'left' ? '旧版本' : '新版本'}
+      tabIndex={side === 'right' && !editor && lineHistory ? 0 : undefined}
+      onPointerDown={() => onHistoryFocus(side === 'right')}
+      onKeyDown={side === 'right' ? navigateHistory : undefined}
+      onScroll={(event) => {
       const other = side === 'left' ? right.current : left.current;
       const current = event.currentTarget;
       if (current.scrollWidth <= current.clientWidth) return;
@@ -66,7 +94,8 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
       const position = other ? fraction * (other.scrollWidth - other.clientWidth) : 0;
       if (other && Math.abs(other.scrollLeft - position) > 1) other.scrollLeft = position;
     }}>{side === 'right' && editor ? <DiffEditor key={draftRevision} {...editor} rows={rows} folds={folds} presentation={presentation} active={active}
-      findQuery={findQuery} findCurrent={findCurrent?.segment === 'editor' ? findCurrent : undefined} findRequest={findRequest} onChange={onEditorChange} />
+      findQuery={findQuery} findCurrent={findCurrent?.segment === 'editor' ? findCurrent : undefined} findRequest={findRequest} onChange={onEditorChange}
+      lineHistory={lineHistory} historyFile={lineHistory?.file} historyActive={historyActive} onHistoryFocus={() => onHistoryFocus(true)} />
       : <div className="diff-pane-code code-syntax">
       {start > 0 && <div style={{ height: start * rowHeight }} aria-hidden="true" />}
       {windowRows.map((index) => {
@@ -83,8 +112,10 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
         const historySpans = line?.kind === 'add' || line?.kind === 'remove' ? highlightSearch(spans, searchQuery) : spans;
         const highlighted = highlightText(historySpans, findQuery, findCurrent?.segment === `${sectionIndex}:${index}:${side}` ? findCurrent : undefined);
         return row.kind !== 'code' ? <div className="diff-side-row diff-meta" key={index}><span className="diff-meta-text">{row.text || ' '}</span></div>
-          : <div className={`diff-side-row ${line?.kind ?? 'empty'} ${row.hunk !== null && row.hunk === active ? 'active-difference' : ''}`} key={index} data-hunk={row.hunk ?? undefined}>
-            <span className="diff-gutter"><span className="line-number">{line ? side === 'left' ? line.oldNumber : line.newNumber : ''}</span><span className="diff-sign">{line?.kind === 'remove' ? '−' : line?.kind === 'add' ? '+' : ' '}</span></span><code>{highlighted.map((span, token) => <span className={span.className || undefined} key={token}>{span.text}</span>)}</code>
+          : <div className={`diff-side-row ${line?.kind ?? 'empty'} ${row.hunk !== null && row.hunk === active ? 'active-difference' : ''}${targetLine && side === targetSide && (side === 'left' ? line?.oldNumber : line?.newNumber) === targetLine ? ' line-history-target' : ''}`} key={index} data-hunk={row.hunk ?? undefined}
+            onClick={side === 'right' && line?.newNumber && lineHistory ? () => { selectHistoryRow(index); right.current?.focus({ preventScroll: true }); } : undefined}>
+            <span className="diff-gutter"><span className="line-number">{side === 'right' && lineHistory && historyActive && historyRow === index && line?.newNumber
+              ? <span className="line-history-slot" ref={setHistoryHost} /> : line ? side === 'left' ? line.oldNumber : line.newNumber : ''}</span><span className="diff-sign">{line?.kind === 'remove' ? '−' : line?.kind === 'add' ? '+' : ' '}</span></span><code>{highlighted.map((span, token) => <span className={span.className || undefined} key={token}>{span.text}</span>)}</code>
           </div>;
       })}
       {end < length && <div style={{ height: (length - end) * rowHeight }} aria-hidden="true" />}
@@ -99,6 +130,8 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
         </span></span>;
       })}
     </div>
+    {lineHistory && !editor && <LineHistoryAnnotation {...lineHistory} original={historyContent} value={historyContent}
+      currentLine={currentLine} active={historyActive && currentLine !== undefined} anchorHost={historyHost} onFocusEditor={() => right.current?.focus({ preventScroll: true })} />}
   </>;
 }
 
@@ -108,13 +141,15 @@ interface Props {
   hidden?: boolean; repositoryPath?: string; onSave?: SaveFile; onDirty?: (dirty: boolean) => void; draftRevision?: number; saveRef?: Ref<() => void>;
   onEditWorktree?: () => void;
   searchQuery?: string;
+  onLineHistory?: (entry: LineHistoryEntry) => void;
 }
 
-export function DiffViewer({ diff, selection, loading, error, label, notice, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef, onEditWorktree, searchQuery = '' }: Props) {
+export function DiffViewer({ diff, selection, loading, error, label, notice, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef, onEditWorktree, searchQuery = '', onLineHistory }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const [active, setActive] = useState(-1);
+  const [historySection, setHistorySection] = useState<number | null>(null);
   const [editorDraft, setEditorDraft] = useState<{ key: string; original: string; value: string; revision?: number }>();
   const key = JSON.stringify([repositoryPath, selection, label]);
   const [expansion, setExpansion] = useState<{ key: string; folds: ReadonlySet<string> }>();
@@ -130,6 +165,9 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     }) }];
   }, [diff, worktreeLines]);
   const foldRanges = useMemo(() => sections.map((section) => diffFolds(section.rows)), [sections]);
+  const historyContents = useMemo(() => new Map(diff?.content
+    ? parseDiffSections(diff.content, diff.path).map(section => [section.path, rightDiffContent(section.lines)])
+    : diff && worktree !== undefined ? [[diff.path, normalizeLines(worktree)]] : []), [diff, worktree]);
   const matchingSource = useMemo(() => {
     if (!worktreeLines || sections.length !== 1) return false;
     const right = sections[0].rows.flatMap((row) => row.right ? [row.right] : []);
@@ -144,8 +182,18 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     .concat(editable ? [{ id: 'editor', text: editorText }] : []), [sections, editable, editorText]);
   const find = useTextSearch(segments, key, !hidden && Boolean(selection && sections.length));
   const finding = find.open && Boolean(find.query);
+  const targetLocation = useMemo(() => {
+    if (!selection?.targetLine) return;
+    const side = selection.targetSide ?? 'right';
+    for (let section = 0; section < sections.length; section++) {
+      if (sections.length > 1 && sections[section].path !== selection.path) continue;
+      const row = sections[section].rows.findIndex(row => (side === 'left' ? row.left?.oldNumber : row.right?.newNumber) === selection.targetLine);
+      if (row >= 0) return { section, row };
+    }
+  }, [sections, selection?.path, selection?.targetLine, selection?.targetSide]);
   const layouts = useMemo(() => sections.map((section, index) => {
-    const folds = finding ? [] : foldRanges[index].filter((fold) => !expanded.has(foldKey(index, fold)));
+    const folds = finding ? [] : foldRanges[index].filter((fold) => !expanded.has(foldKey(index, fold)) &&
+      !(targetLocation?.section === index && targetLocation.row >= fold.from && targetLocation.row < fold.to));
     const collapsed = new Map(folds.map((fold) => [fold.from, fold]));
     const rows: VisibleRow[] = [];
     for (let row = 0; row < section.rows.length;) {
@@ -154,7 +202,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
       row = fold?.to ?? row + 1;
     }
     return { rows, folds };
-  }), [sections, foldRanges, expanded, finding]);
+  }), [sections, foldRanges, expanded, finding, targetLocation]);
   useLayoutEffect(() => {
     if (!find.current || find.current.segment === 'editor' || !scroll.current || hidden) return;
     const [section, row] = find.current.segment.split(':').map(Number);
@@ -184,7 +232,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     }));
     return { additions, removals, blocks };
   }, [sections, layouts]);
-  useEffect(() => { setActive(-1); }, [sections]);
+  useEffect(() => { setActive(-1); setHistorySection(null); }, [sections]);
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
     setViewport((previous) => ({ ...previous, top: 0 }));
@@ -207,6 +255,13 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     scroll.current.scrollTop = Math.max(0, (panes?.offsetTop ?? 0) + row * rowHeight - rowHeight * 2);
     setViewport((previous) => ({ ...previous, top: scroll.current!.scrollTop }));
   }, [searchTarget, selection, hidden, loading, diff]);
+  useLayoutEffect(() => {
+    if (!targetLocation || !scroll.current || hidden || loading || diff?.path !== selection?.path) return;
+    const row = searchLayout.current[targetLocation.section].rows.indexOf(targetLocation.row);
+    const panes = scroll.current.querySelector<HTMLElement>(`[data-diff-section="${targetLocation.section}"] .diff-panes`);
+    scroll.current.scrollTop = Math.max(0, (panes?.offsetTop ?? 0) + row * rowHeight - rowHeight * 3);
+    setViewport(previous => ({ ...previous, top: scroll.current!.scrollTop }));
+  }, [targetLocation, selection, hidden, loading, diff]);
   useEffect(() => {
     const element = scroll.current;
     if (!element) return;
@@ -251,7 +306,14 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
       : <><div className="diff-scroll" ref={scroll} onScroll={(event) => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight || 600 })}>{sections.map((section, index) => <section key={index} className="diff-file" data-diff-section={index} aria-label={`文件差异 ${section.path}`}>
         {(sections.length > 1 || label) && <div className="diff-file-heading"><FileCode2 size={15} /><strong>{section.path}</strong></div>}
         <SplitSection key={key} rows={section.rows} visibleRows={layouts[index].rows} folds={layouts[index].folds}
+          historyActive={!hidden && historySection === index} onHistoryFocus={right => setHistorySection(right ? index : null)}
+          historyContent={historyContents.get(section.path) ?? ''}
+          lineHistory={repositoryPath && onLineHistory && (selection.commit || diff?.historySource || !diff?.truncated && historyContents.get(section.path) !== undefined) ? {
+            repository: repositoryPath, file: !selection.commit && !diff?.historySource && selection.originalPath ? selection.originalPath : section.path,
+            revision: diff?.historySource?.files[section.path] ?? diff?.historySource?.revision ?? selection.commit, onOpen: onLineHistory,
+          } : undefined}
           sectionIndex={index} findQuery={find.open ? find.query : ''} findCurrent={find.current} findRequest={find.request}
+          targetLine={targetLocation?.section === index ? selection.targetLine : undefined} targetSide={selection.targetSide}
           onEditorChange={value => setEditorDraft({ key, original: worktree ?? '', value, revision: draftRevision })}
           searchQuery={selection.commit ? searchQuery : ''}
           onExpand={(fold) => setExpansion({ key, folds: new Set([...expanded, foldKey(index, fold)]) })}

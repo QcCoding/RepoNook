@@ -32,6 +32,8 @@ mod conflicts;
 pub use conflicts::*;
 mod history_search;
 pub use history_search::*;
+mod line_history;
+pub use line_history::*;
 mod tasks;
 pub use tasks::{GitOutput, GitTask, GitTasks};
 
@@ -351,6 +353,38 @@ pub fn scoped_history(
     Ok(HistoryPage { commits, has_more })
 }
 
+pub fn outgoing_commits(path: &Path, revision: Option<&str>) -> AppResult<Vec<String>> {
+    let revision = revision.unwrap_or("HEAD");
+    let branch = if revision == "HEAD" {
+        optional(path, &["symbolic-ref", "--quiet", "HEAD"])
+    } else {
+        revision.to_owned()
+    };
+    if !branch.starts_with("refs/heads/") {
+        return Ok(Vec::new());
+    }
+    // Resolve both tips before computing the difference; tags and detached HEAD have no upstream.
+    let upstream = optional(
+        path,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{}@{{upstream}}^{{commit}}", &branch["refs/heads/".len()..]),
+        ],
+    );
+    if upstream.is_empty() {
+        return Ok(Vec::new());
+    }
+    let local = resolve_commit(path, &branch)?;
+    let output = run(
+        path,
+        ["rev-list", &format!("{upstream}..{local}"), "--"],
+        "无法读取待推送提交",
+    )?;
+    Ok(string(&output).lines().map(str::to_owned).collect())
+}
+
 fn history_args(
     path: &Path,
     revision: Option<&str>,
@@ -517,6 +551,7 @@ fn text_diff(path: &str, content: String) -> FileDiff {
         content,
         patch: None,
         worktree: None,
+        history_source: None,
         binary,
         truncated: false,
     }
@@ -612,8 +647,8 @@ fn complete_diff(path: &Path, file: &str, args: Vec<&str>) -> AppResult<FileDiff
     if content.is_empty() {
         return Ok(text_diff(file, content));
     }
-    let patch = changes::operation_patch(&content)
-        .ok_or_else(|| AppError::new("无法解析差异块", file))?;
+    let patch =
+        changes::operation_patch(&content).ok_or_else(|| AppError::new("无法解析差异块", file))?;
     let mut result = text_diff(file, content);
     result.patch = Some(patch);
     Ok(result)
@@ -713,6 +748,7 @@ fn added_file_diff(path: &Path, file: &str) -> AppResult<FileDiff> {
             content: "二进制或非 UTF-8 文件".to_owned(),
             patch: None,
             worktree: None,
+            history_source: None,
             binary: true,
             truncated: false,
         });

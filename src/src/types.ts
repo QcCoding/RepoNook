@@ -47,7 +47,7 @@ export type GitOperation =
   | { kind: 'skipEmptyCherryPick' }
   | { kind: 'continue' | 'abort'; operation: string };
 export interface RelatedCommits { parents: Commit[]; children: Commit[] }
-export interface FileDiff { path: string; content: string; patch?: string; worktree?: string; binary: boolean; truncated: boolean }
+export interface FileDiff { path: string; content: string; patch?: string; worktree?: string; historySource?: { revision: string; files: Record<string, string> }; binary: boolean; truncated: boolean }
 export interface ConflictFile { markerSize?: number; base: string | null; ours: string | null; theirs: string | null; result: string | null; fingerprint: string }
 export type ConflictLayout = 'mixed' | 'columns' | 'stacked';
 export interface CommitFile { path: string; status: string; originalPath: string | null }
@@ -61,15 +61,20 @@ export type PerformAction = (label: string, operation: () => Promise<ActionResul
   after?: () => void | Promise<void>; refreshRepository?: boolean;
 }) => Promise<void>;
 export interface DiscardFile { path: string; untracked: boolean; fingerprint: string }
-export interface FileSelection { path: string; staged: boolean; commit?: string; baseline?: 'head'; originalPath?: string }
+export interface FileSelection { path: string; staged: boolean; commit?: string; baseline?: 'head'; originalPath?: string; targetLine?: number; targetSide?: 'left' | 'right' }
 export interface DirectoryEntry {
   path: string; name: string; directory: boolean; expandable: boolean;
   readError?: string;
   ignored: boolean; tracked: boolean; committed: boolean; status: string; canCompare: boolean; canIgnore: boolean;
 }
+export interface DirectorySearch { query: string; includeIgnored: boolean; searchContent: boolean; regex: boolean }
+export interface DirectorySearchResult { entries: DirectoryEntry[]; incomplete: boolean }
 export interface IgnorePreview { path: string; directory: boolean; trackedPaths: string[]; fingerprint: string }
 export interface BlameLine { line: number; hash: string; author: string; time: number; summary: string; content: string }
 export interface BlameResult { path: string; lines: BlameLine[] }
+export interface LineAttribution extends BlameLine { originalLine: number; originalPath: string; email: string; previous?: { hash: string; line: number; path: string } | null }
+export interface LineHistoryEntry { commit: Commit; message: string; path: string; originalPath: string | null; line: number; side: 'left' | 'right'; patch: string }
+export interface LineHistoryPage { entries: LineHistoryEntry[]; hasMore: boolean; incomplete: boolean }
 export interface RecentRepository { path: string; name: string; openedAt: string }
 export interface GitSettings { gitPath: string; userName: string; userEmail: string; editorPath: string }
 export interface ReflogEntry { hash: string; date: string; action: string; subject: string }

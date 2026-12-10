@@ -44,6 +44,258 @@ fn add_commit(path: &Path, file: &str, contents: &str) {
 }
 
 #[test]
+fn line_history_tracks_multiple_authors_shifted_lines_and_renames() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "旧 [1].txt", "first\nold\nlast\n");
+    let initial = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["config", "user.name", "第二位作者"], "author").unwrap();
+    fs::write(path.join("旧 [1].txt"), "inserted\nfirst\nchanged\nlast\n").unwrap();
+    stage(path, &["旧 [1].txt".into()], false).unwrap();
+    commit(path, "修改第二行\n\n完整说明", false).unwrap();
+    let edited = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["mv", "旧 [1].txt", "new name.txt"], "rename").unwrap();
+    commit(path, "重命名", false).unwrap();
+    let text = "inserted\nfirst\nlatest\nlast\n";
+    add_commit(path, "new name.txt", text);
+    let latest = resolve_commit(path, "HEAD").unwrap();
+    let annotations = line_annotations(path, "new name.txt", text).unwrap();
+    let line = &annotations[2];
+    assert_eq!(line.hash, latest);
+    assert_eq!(line.original_line, 3);
+    let history = line_history(path, &line.original_path, &line.hash, line.original_line, 0).unwrap();
+    assert_eq!(history.entries.len(), 3);
+    assert!(!history.has_more);
+    assert!(!history.incomplete);
+    assert_eq!(history.entries[1].commit.hash, edited);
+    assert_eq!(history.entries[1].commit.author, "第二位作者");
+    assert_eq!(history.entries[1].message, "修改第二行\n\n完整说明");
+    assert_eq!(history.entries[1].path, "旧 [1].txt");
+    assert_eq!(history.entries[1].line, 3);
+    assert!(history.entries[1].patch.contains("-old\n+changed"));
+    assert_eq!(history.entries[2].commit.hash, initial);
+    assert_eq!(history.entries[2].line, 2);
+    assert_eq!(history.entries[2].side, "right");
+    assert!(history.entries[2].commit.parents.is_empty());
+    let page = line_history(path, "new name.txt", &latest, 3, 1).unwrap();
+    assert_eq!(page.entries[0].commit.hash, edited);
+}
+
+#[test]
+fn line_annotations_use_the_editor_snapshot_without_writing_it_to_disk() {
+    let repo = fixture();
+    let path = repo.path();
+    assert!(line_annotations(path, "new.txt", "untracked").unwrap().is_empty());
+    add_commit(path, "file.txt", "first\nsecond\nthird\n");
+    let committed = resolve_commit(path, "HEAD").unwrap();
+    let draft = "inserted\nfirst\nedited\nthird\n";
+    let annotations = line_annotations(path, "file.txt", draft).unwrap();
+    assert_eq!(annotations.len(), 4);
+    assert!(annotations[0].hash.bytes().all(|byte| byte == b'0'));
+    assert!(annotations[0].previous.is_none());
+    assert_eq!(annotations[1].hash, committed);
+    assert_eq!(annotations[1].original_line, 1);
+    assert!(annotations[2].hash.bytes().all(|byte| byte == b'0'));
+    let previous = annotations[2].previous.as_ref().unwrap();
+    assert_eq!(previous.hash, committed);
+    assert_eq!(previous.line, 2);
+    assert_eq!(previous.path, "file.txt");
+    assert_eq!(annotations[3].original_line, 3);
+    assert_eq!(fs::read_to_string(path.join("file.txt")).unwrap(), "first\nsecond\nthird\n");
+    assert!(line_annotations(path, "not-tracked.txt", "new").unwrap().is_empty());
+    assert!(line_history(path, "../outside", &committed, 1, 0).is_err());
+    assert!(line_history(path, "file.txt", &committed, 0, 0).is_err());
+    fs::write(path.join("file.txt"), draft).unwrap();
+    stage(path, &["file.txt".into()], false).unwrap();
+    let staged = run(path, ["diff", "--cached"], "staged").unwrap().stdout;
+    let saved = line_annotations(path, "file.txt", draft).unwrap();
+    assert_eq!(saved[2].previous.as_ref().unwrap().line, 2);
+    assert!(saved[0].previous.is_none());
+    assert_eq!(run(path, ["diff", "--cached"], "staged").unwrap().stdout, staged);
+    assert_eq!(fs::read_to_string(path.join("file.txt")).unwrap(), draft);
+}
+
+#[test]
+fn revision_line_history_uses_the_displayed_commit_even_after_rename_and_later_edits() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "before.txt", "first\nold\nlast\n");
+    let initial = resolve_commit(path, "HEAD").unwrap();
+    add_commit(path, "before.txt", "first\nchanged\nlast\n");
+    let changed = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["mv", "before.txt", "after.txt"], "rename").unwrap();
+    commit(path, "rename", false).unwrap();
+    fs::write(path.join("after.txt"), "completely different worktree\n").unwrap();
+    let status = run(path, ["status", "--porcelain=v1"], "status").unwrap().stdout;
+    let old = revision_line_annotations(path, "before.txt", &initial).unwrap();
+    let newer = revision_line_annotations(path, "before.txt", &changed).unwrap();
+    assert_eq!(old[1].hash, initial);
+    assert_eq!(old[1].content, "old");
+    assert_eq!(newer[1].hash, changed);
+    assert_eq!(newer[1].content, "changed");
+    let history = line_history(path, &newer[1].original_path, &newer[1].hash, newer[1].original_line, 0).unwrap();
+    assert_eq!(history.entries.len(), 2);
+    let comparison = compare_commits(path, &initial, &changed).unwrap();
+    assert_eq!(comparison.history_source.unwrap().revision, changed);
+    assert!(revision_line_annotations(path, "../outside", &initial).is_err());
+    assert_eq!(run(path, ["status", "--porcelain=v1"], "status").unwrap().stdout, status);
+    assert_eq!(fs::read_to_string(path.join("after.txt")).unwrap(), "completely different worktree\n");
+}
+
+#[test]
+fn stash_line_history_carries_separate_tracked_and_untracked_versions() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "file.txt", "original\n");
+    fs::write(path.join("file.txt"), "stored\n").unwrap();
+    fs::write(path.join("new.txt"), "untracked snapshot\n").unwrap();
+    run(path, ["stash", "push", "--include-untracked"], "stash").unwrap();
+    let stash = resolve_commit(path, "stash@{0}").unwrap();
+    let untracked_before = fs::read(path.join("new.txt")).ok();
+    let source = stash_diff(path, &stash).unwrap().history_source.unwrap();
+    assert_eq!(source.revision, stash);
+    let tracked = revision_line_annotations(path, "file.txt", &source.revision).unwrap();
+    let untracked = revision_line_annotations(path, "new.txt", &source.files["new.txt"]).unwrap();
+    assert_eq!(tracked[0].content, "stored");
+    assert_eq!(untracked[0].content, "untracked snapshot");
+    let history = line_history(path, &tracked[0].original_path, &tracked[0].hash, tracked[0].original_line, 0).unwrap();
+    assert!(!history.entries.is_empty());
+    assert_eq!(fs::read(path.join("new.txt")).ok(), untracked_before);
+    assert_eq!(fs::read_to_string(path.join("file.txt")).unwrap(), "original\n");
+}
+
+#[test]
+fn outgoing_commits_follow_the_selected_branch_upstream_not_commit_order() {
+    let repo = fixture();
+    let path = repo.path();
+    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    add_commit(path, "base.txt", "base");
+    run(path, ["branch", "incoming"], "branch").unwrap();
+    run(path, ["branch", "no-upstream"], "branch").unwrap();
+    add_commit(path, "local.txt", "local");
+    let local = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["checkout", "incoming"], "checkout").unwrap();
+    add_commit(path, "remote.txt", "remote");
+    let incoming = resolve_commit(path, "HEAD").unwrap();
+    run(
+        path,
+        ["remote", "add", "origin", "https://example.invalid/repo"],
+        "remote",
+    )
+    .unwrap();
+    run(
+        path,
+        ["update-ref", "refs/remotes/origin/main", &incoming],
+        "ref",
+    )
+    .unwrap();
+    run(path, ["config", "branch.main.remote", "origin"], "config").unwrap();
+    run(
+        path,
+        ["config", "branch.main.merge", "refs/heads/main"],
+        "config",
+    )
+    .unwrap();
+    assert_eq!(
+        outgoing_commits(path, Some("refs/heads/main")).unwrap(),
+        [local.clone()]
+    );
+    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    assert!(outgoing_commits(path, Some("refs/heads/no-upstream"))
+        .unwrap()
+        .is_empty());
+    assert!(outgoing_commits(path, Some("refs/remotes/origin/main"))
+        .unwrap()
+        .is_empty());
+    run(path, ["checkout", "main"], "checkout").unwrap();
+    assert_eq!(outgoing_commits(path, None).unwrap(), [local.clone()]);
+    run(path, ["tag", "v1"], "tag").unwrap();
+    assert!(outgoing_commits(path, Some("refs/tags/v1"))
+        .unwrap()
+        .is_empty());
+    run(
+        path,
+        ["update-ref", "refs/remotes/origin/main", &local],
+        "push snapshot",
+    )
+    .unwrap();
+    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    run(path, ["checkout", "--detach", &local], "checkout").unwrap();
+    assert!(outgoing_commits(path, None).unwrap().is_empty());
+}
+
+#[test]
+fn search_directory_matches_names_content_regex_and_ignore_rules() {
+    let repo = fixture();
+    let path = repo.path();
+    fs::create_dir_all(path.join("folder/deep")).unwrap();
+    fs::create_dir(path.join("ignored")).unwrap();
+    fs::write(path.join(".gitignore"), "ignored/\n").unwrap();
+    fs::write(path.join("folder/deep/中文.txt"), "Needle content\n").unwrap();
+    fs::write(path.join("a.b.txt"), "ordinary\n").unwrap();
+    fs::write(path.join("axb.txt"), "ordinary\n").unwrap();
+    fs::write(path.join("binary.dat"), b"\0Needle").unwrap();
+    fs::write(path.join("ignored/hidden.txt"), "Needle hidden\n").unwrap();
+    fs::write(path.join("ignored/tracked.txt"), "Needle tracked\n").unwrap();
+    run(
+        path,
+        ["add", "-f", "ignored/tracked.txt"],
+        "track ignored file",
+    )
+    .unwrap();
+    let mut search = DirectorySearch {
+        query: "a.b".into(),
+        include_ignored: false,
+        search_content: false,
+        regex: false,
+    };
+    let names = |result: DirectorySearchResult| {
+        result
+            .entries
+            .into_iter()
+            .filter(|entry| !entry.directory)
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(search_directory(path, &search).unwrap()), ["a.b.txt"]);
+    search.regex = true;
+    assert_eq!(
+        names(search_directory(path, &search).unwrap()),
+        ["a.b.txt", "axb.txt"]
+    );
+    search.query = "[".into();
+    assert!(search_directory(path, &search)
+        .unwrap_err()
+        .message
+        .contains("正则表达式无效"));
+    search.regex = false;
+    search.query = "folder".into();
+    assert!(search_directory(path, &search).unwrap().entries.is_empty());
+    search.query = "中文".into();
+    let result = search_directory(path, &search).unwrap();
+    assert_eq!(
+        result
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["folder", "folder/deep", "folder/deep/中文.txt"]
+    );
+    search.query = "needle".into();
+    assert!(search_directory(path, &search).unwrap().entries.is_empty());
+    search.search_content = true;
+    let result = search_directory(path, &search).unwrap();
+    assert!(!result.incomplete);
+    let files = names(result);
+    assert!(files.contains(&"folder/deep/中文.txt".into()));
+    assert!(files.contains(&"ignored/tracked.txt".into()));
+    assert!(!files.contains(&"ignored/hidden.txt".into()));
+    assert!(!files.contains(&"binary.dat".into()));
+    search.include_ignored = true;
+    assert!(names(search_directory(path, &search).unwrap()).contains(&"ignored/hidden.txt".into()));
+}
+
+#[test]
 fn completion_reads_all_reference_types_without_mutating_the_repository() {
     let repo = fixture();
     add_commit(repo.path(), "hello.cs", "public class App {}\n");

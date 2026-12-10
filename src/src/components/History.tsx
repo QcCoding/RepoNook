@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef } from 'react';
 import type { CSSProperties, MouseEvent } from 'react';
-import { GitCommitHorizontal, GitFork, Search } from 'lucide-react';
+import { ArrowUp, GitCommitHorizontal, GitFork, Search } from 'lucide-react';
 import type { Commit, HistoryPage, Repository } from '../types';
 import { buildGraph, formatDate, graphColors } from '../lib/display';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
@@ -13,9 +13,10 @@ interface Props {
   scopeLabel: string; loading: boolean; showGraph: boolean; notice?: string;
   query: string; onSearch: (value: string) => void;
   onNavigate: (commit: Commit, direction: 'parents' | 'children') => void;
+  outgoingHashes: ReadonlySet<string>;
 }
 
-export function History({ repository, history, selected, onSelect, onLoadMore, loadingMore, selectedHashes, onContext, scopeLabel, loading, query, onSearch, onNavigate, showGraph, notice }: Props) {
+export function History({ repository, history, selected, onSelect, onLoadMore, loadingMore, selectedHashes, onContext, scopeLabel, loading, query, onSearch, onNavigate, showGraph, notice, outgoingHashes }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const root = useRef<HTMLElement>(null);
   const anchor = useRef<string | null>(null);
@@ -24,7 +25,7 @@ export function History({ repository, history, selected, onSelect, onLoadMore, l
   const all = history.commits;
   const searching = Boolean(query.trim());
   const graph = useMemo(() => searching || !showGraph ? [] : buildGraph(all), [all, searching, showGraph]);
-  const graphWidth = graph.reduce((width, row) => Math.max(width, row.width * 16 + 18), 46);
+  const graphWidth = graph.reduce((width, row) => Math.max(width, row.width * 16 + 18), 46) + 20;
   return <section ref={root} className="history-view" aria-label="提交历史" onKeyDown={(event) => {
     if (!selected) return;
     const direction = matchesShortcut(event.nativeEvent, shortcuts.childCommit) ? 'children'
@@ -42,10 +43,10 @@ export function History({ repository, history, selected, onSelect, onLoadMore, l
           if (!event.shiftKey) anchor.current = commit.hash;
           onSelect(commit, hashes);
         }} title={commit.subject}>
-          {showGraph && <svg className="commit-graph" width={graphWidth} height="34" aria-hidden="true">
+          {showGraph && <span className="commit-graph-cell"><svg className="commit-graph" width={graphWidth - 20} height="34" aria-hidden="true">
             {graph[index]?.segments.map((segment, index) => <path key={index} d={segment.half === 'top' ? `M ${14 + segment.from * 16} 0 L ${14 + segment.to * 16} 17` : `M ${14 + segment.from * 16} 17 C ${14 + segment.from * 16} 26 ${14 + segment.to * 16} 26 ${14 + segment.to * 16} 34`} fill="none" stroke={graphColors[segment.color % graphColors.length]} strokeWidth="1.6" />)}
             <circle cx={14 + (graph[index]?.lane ?? 0) * 16} cy="17" r="4" fill="var(--editor-bg)" stroke={graphColors[(graph[index]?.lane ?? 0) % graphColors.length]} strokeWidth="2" />
-          </svg>}
+          </svg>{outgoingHashes.has(commit.hash) && <span className="commit-outgoing" title="待推送" aria-label="待推送"><ArrowUp size={14} /></span>}</span>}
           <span className="commit-subject"><span className="ellipsis">{commit.subject}</span></span>
           <span className="muted ellipsis">{commit.author}</span><span className="muted commit-date">{formatDate(commit.date)}</span><span className="hash">{commit.hash.slice(0, 7)}</span>
         </button>)}

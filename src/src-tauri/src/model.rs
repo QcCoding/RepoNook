@@ -337,8 +337,17 @@ pub struct FileDiff {
     pub patch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_source: Option<DiffHistorySource>,
     pub binary: bool,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHistorySource {
+    pub revision: String,
+    pub files: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -416,6 +425,22 @@ pub struct DirectoryEntry {
     pub read_error: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectorySearch {
+    pub query: String,
+    pub include_ignored: bool,
+    pub search_content: bool,
+    pub regex: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectorySearchResult {
+    pub entries: Vec<DirectoryEntry>,
+    pub incomplete: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IgnorePreview {
@@ -441,6 +466,49 @@ pub struct BlameLine {
 pub struct BlameResult {
     pub path: String,
     pub lines: Vec<BlameLine>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineAttribution {
+    pub line: usize,
+    pub original_line: usize,
+    pub original_path: String,
+    pub hash: String,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub summary: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousLineOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviousLineOrigin {
+    pub hash: String,
+    pub line: usize,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineHistoryEntry {
+    pub commit: Commit,
+    pub message: String,
+    pub path: String,
+    pub original_path: Option<String>,
+    pub line: usize,
+    pub side: String,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineHistoryPage {
+    pub entries: Vec<LineHistoryEntry>,
+    pub has_more: bool,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

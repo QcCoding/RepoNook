@@ -3,7 +3,7 @@ import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { Eye, FileCode2, FileWarning, LoaderCircle, Pencil } from 'lucide-react';
 import { api, asError } from '../lib/api';
 import { formatDate } from '../lib/display';
-import type { BlameResult, FileDiff } from '../types';
+import type { BlameResult, FileDiff, LineHistoryEntry } from '../types';
 import { highlightFile } from '../lib/diff-presentation';
 import { previewType } from '../lib/file-preview';
 import { FileEditor, normalizeLines, type SaveFile } from './FileEditor';
@@ -21,10 +21,11 @@ export interface DocumentSelection { path: string; mode: 'file' | 'blame' }
 interface Props {
   repositoryPath: string; selection: DocumentSelection | null; hidden: boolean;
   onHistory: (revision: string, label: string) => void; onEdit?: () => void;
+  onLineHistory?: (entry: LineHistoryEntry) => void;
   busy: boolean; onDirty: (dirty: boolean) => void; onSave: SaveFile; saveRef: Ref<() => void>;
 }
 
-export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, selection, hidden, onHistory, onEdit, busy, onDirty, onSave, saveRef }: Props) {
+export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, selection, hidden, onHistory, onEdit, onLineHistory, busy, onDirty, onSave, saveRef }: Props) {
   const localRevision = useContext(LocalUpdateContext);
   const shortcuts = useContext(ShortcutContext);
   const [findRequest, setFindRequest] = useState(0);
@@ -100,7 +101,8 @@ export const DocumentViewer = memo(function DocumentViewer({ repositoryPath, sel
       {onEdit && <button onClick={onEdit}>在外部编辑器中打开</button>}
       {markdown && editable && <button onClick={() => setPreview(!preview)}>{preview ? <Pencil size={14} /> : <Eye size={14} />}{preview ? '源码' : '预览'}</button>}
     </div>
-    {editable && <FileEditor file={file} original={content.content} label="编辑文件内容" busy={busy} hidden={Boolean(showPreview)} autoFocus={!hidden} onDirty={value => { dirty.current = value; onDirty(value); }} onSave={onSave} saveRef={saveRef} findRequest={findRequest}
+    {editable && <FileEditor file={file} original={content.content} label="编辑文件内容" busy={busy} hidden={hidden || Boolean(showPreview)} autoFocus={!hidden} onDirty={value => { dirty.current = value; onDirty(value); }} onSave={onSave} saveRef={saveRef} findRequest={findRequest}
+      lineHistory={mode === 'file' && onLineHistory ? { repository: repositoryPath, onOpen: onLineHistory } : undefined}
       onChange={markdown ? setDraft : undefined} onSaved={(value) => { setNotice(''); setContent({ ...content, content: value }); }} />}
     {showPreview ? <Suspense fallback={<p className="panel-hint" role="status">正在加载预览…</p>}>
         {markdown && content ? <MarkdownPreview repository={repositoryPath} file={file} content={draft ?? content.content} />

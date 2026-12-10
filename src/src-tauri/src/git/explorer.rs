@@ -71,16 +71,58 @@ fn include_parents<'a>(paths: &mut HashSet<&'a str>, file: &'a str) {
 
 pub fn directory_listing(path: &Path) -> AppResult<Vec<DirectoryEntry>> {
     // The directory panel already receives file statuses in the repository snapshot.
-    read_directory(path, "", &[], true)
+    read_directory(path, "", &[], true, true)
 }
 
 pub fn directory_entries(path: &Path, directory: &str) -> AppResult<Vec<DirectoryEntry>> {
-    read_directory(path, directory, &changes::status(path)?, false)
+    read_directory(path, directory, &changes::status(path)?, false, true)
 }
 
 pub fn directory_children(path: &Path, directory: &str) -> AppResult<Vec<DirectoryEntry>> {
     // Status is supplied by the primary repository snapshot; never scan descendants here.
-    read_directory(path, directory, &[], false)
+    read_directory(path, directory, &[], false, true)
+}
+
+pub fn search_directory(path: &Path, search: &DirectorySearch) -> AppResult<DirectorySearchResult> {
+    let pattern = if search.regex {
+        search.query.clone()
+    } else {
+        regex::escape(&search.query)
+    };
+    let matcher = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|error| AppError::new("正则表达式无效", error.to_string()))?;
+    let entries = read_directory(path, "", &[], true, search.include_ignored)?;
+    let mut matched = HashSet::new();
+    let mut incomplete = entries.iter().any(|entry| entry.read_error.is_some());
+    for entry in &entries {
+        if entry.directory || (!search.include_ignored && entry.ignored) {
+            continue;
+        }
+        let mut found = matcher.is_match(&entry.name);
+        if !found && search.search_content {
+            match read_worktree_file(path, &entry.path) {
+                Ok(file) => {
+                    incomplete |= file.truncated;
+                    found = !file.binary && matcher.is_match(&file.content);
+                }
+                Err(_) => incomplete = true,
+            }
+        }
+        if found {
+            include_parents(&mut matched, &entry.path);
+        }
+    }
+    let result = entries
+        .iter()
+        .filter(|entry| matched.contains(entry.path.as_str()))
+        .cloned()
+        .collect();
+    Ok(DirectorySearchResult {
+        entries: result,
+        incomplete,
+    })
 }
 
 fn read_directory(
@@ -88,6 +130,7 @@ fn read_directory(
     directory: &str,
     status: &[FileStatus],
     recursive: bool,
+    include_ignored: bool,
 ) -> AppResult<Vec<DirectoryEntry>> {
     let target = if directory.is_empty() {
         path.to_path_buf()
@@ -140,22 +183,27 @@ fn read_directory(
     let children =
         |directory: &str| read_children(path, directory, &index, &head, &submodules, &status);
     let mut entries = children(directory)?;
+    mark_ignored(path, &mut entries)?;
     if recursive {
         let mut next = 0;
         while next < entries.len() {
-            if entries[next].expandable {
-                match children(&entries[next].path) {
-                    Ok(items) => entries.extend(items),
-                    Err(error) => {
-                        entries[next].read_error =
-                            Some(format!("{} {}", error.message, error.details))
+            // Check ignore rules in breadth-first batches before descending into folders.
+            let end = entries.len();
+            while next < end {
+                if entries[next].expandable && (include_ignored || !entries[next].ignored) {
+                    match children(&entries[next].path) {
+                        Ok(items) => entries.extend(items),
+                        Err(error) => {
+                            entries[next].read_error =
+                                Some(format!("{} {}", error.message, error.details))
+                        }
                     }
                 }
+                next += 1;
             }
-            next += 1;
+            mark_ignored(path, &mut entries[end..])?;
         }
     }
-    mark_ignored(path, &mut entries)?;
     Ok(entries)
 }
 
@@ -302,6 +350,7 @@ pub fn read_worktree_file(path: &Path, file: &str) -> AppResult<FileDiff> {
         truncated,
         patch: None,
         worktree: None,
+        history_source: None,
     })
 }
 

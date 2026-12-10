@@ -216,7 +216,22 @@ pub fn stash_diff(path: &Path, hash: &str) -> AppResult<FileDiff> {
             "--",
         ],
     )?;
+    let mut history_files = std::collections::HashMap::new();
     if let Some(untracked) = parents.get(2) {
+        let files = run(
+            path,
+            ["ls-tree", "-r", "--name-only", "-z", untracked, "--"],
+            "无法读取储藏文件",
+        )?;
+        for file in files
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty())
+        {
+            if let Ok(file) = std::str::from_utf8(file) {
+                history_files.insert(file.to_owned(), (*untracked).to_owned());
+            }
+        }
         let extra = complete_diff(
             path,
             "储藏未跟踪文件",
@@ -254,6 +269,10 @@ pub fn stash_diff(path: &Path, hash: &str) -> AppResult<FileDiff> {
         }
         result.binary |= extra.binary;
     }
+    result.history_source = Some(DiffHistorySource {
+        revision: hash.to_owned(),
+        files: history_files,
+    });
     Ok(result)
 }
 
@@ -369,7 +388,12 @@ fn compare_commit_paths(
         "--",
     ];
     args.extend_from_slice(files);
-    complete_diff(path, label, args)
+    let mut result = complete_diff(path, label, args)?;
+    result.history_source = Some(DiffHistorySource {
+        revision: to.to_owned(),
+        files: Default::default(),
+    });
+    Ok(result)
 }
 
 fn read_commit(path: &Path, hash: &str) -> AppResult<Commit> {

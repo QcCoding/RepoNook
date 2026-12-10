@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import {
   ArrowDownToLine, ArrowUpFromLine, Check,
@@ -42,9 +42,9 @@ import { TagList } from './components/TagList';
 import { remoteBranchName, tracks } from './lib/branches';
 import type { Confirmation } from './components/ConfirmationDialog';
 import type { ActionResult, AppError, Commit, DirectoryEntry, FileDiff, FileSelection, FileStatus, HistoryPage, LogEntry, Preferences, RemoteBranch, Repository, PerformAction, SyncOperation } from './types';
-import type { BranchCheckout, CheckoutOutcome, CheckoutStrategy } from './types';
+import type { BranchCheckout, CheckoutOutcome, CheckoutStrategy, LineHistoryEntry } from './types';
 
-type Modal = 'path' | 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'quickOpen' | 'worktrees' | 'reflog' | null;
+type Modal = 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'worktrees' | 'reflog' | null;
 const menuNames = ['文件', '仓库', '视图', '帮助'] as const;
 type Menu = typeof menuNames[number];
 type Tab = 'history' | 'diff' | 'review' | 'document' | 'conflict';
@@ -372,6 +372,14 @@ export default function App() {
     setSelection(file); setTab('diff');
   });
   const openDocument = (file: DocumentSelection) => discardFileDraft('document', () => { setDocumentFile(file); setTab('document'); });
+  const openLineHistory = (entry: LineHistoryEntry) => discardFileDraft('diff', () => {
+    if (!repository) return;
+    if (diffDirty) setDiffDraftRevision(value => value + 1);
+    showCommit(entry.commit, [entry.commit.hash]);
+    setCommitSearch({ repository: repository.path, commit: entry.commit.hash, query: '' });
+    setSelection({ path: entry.path, commit: entry.commit.hash, staged: false, originalPath: entry.originalPath ?? undefined, targetLine: entry.line, targetSide: entry.side });
+    setTab('diff');
+  });
   const saveFile = (view: 'document' | 'diff'): SaveFile => (file, expected, content, onSaved) => {
     if (!repository) return;
     void perform('保存工作区文件', () => api.saveFile(repository.path, file, expected, content), { after: () => {
@@ -541,6 +549,22 @@ export default function App() {
   const upstreamTip = historyScope.divergence ? repository?.branches.find((branch) => branch.name === repository.upstream)?.hash : undefined;
   const historyTip = historyScope.divergence ? `${repository?.head}:${repository?.upstream}:${upstreamTip}`
     : historyScope.file || historyScope.revision === 'HEAD' || historyScope.revision === `refs/heads/${repository?.branch}` ? repository?.head : branchTip;
+  const outgoingBranch = repository?.branches.find(branch => !branch.remote &&
+    (historyScope.file || historyScope.divergence || historyScope.revision === 'HEAD' ? branch.current && !repository.detached : `refs/heads/${branch.name}` === historyScope.revision));
+  const outgoingUpstream = repository?.branches.find(branch => outgoingBranch?.upstreamRef
+    ? `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === outgoingBranch.upstreamRef : branch.name === outgoingBranch?.upstream);
+  const outgoingRevision = outgoingBranch?.upstream ? `refs/heads/${outgoingBranch.name}` : null;
+  const outgoingKey = JSON.stringify([repository?.path, outgoingRevision, outgoingBranch?.hash, outgoingBranch?.upstream, outgoingUpstream?.hash, manualRevision, localRevision]);
+  const [outgoing, setOutgoing] = useState<{ key: string; hashes: string[] }>();
+  useEffect(() => {
+    if (!repository?.hasHead || !outgoingRevision) return;
+    let active = true;
+    void api.outgoingCommits(repository.path, outgoingRevision).then(hashes => {
+      if (active) setOutgoing({ key: outgoingKey, hashes });
+    }).catch(reason => { if (active) { setOutgoing({ key: outgoingKey, hashes: [] }); report(reason); } });
+    return () => { active = false; };
+  }, [repository?.path, repository?.hasHead, outgoingRevision, outgoingKey, report]);
+  const outgoingHashes = useMemo(() => new Set(outgoing?.key === outgoingKey ? outgoing.hashes : []), [outgoing, outgoingKey]);
   const loadedHistoryTip = useRef<string | undefined>(undefined);
   const loadedHistoryScope = useRef<HistoryScope | null>(null);
   const lastHistoryRequest = useRef({ scope: null as HistoryScope | null, path: '', manualRevision: 0 });
@@ -711,7 +735,6 @@ export default function App() {
       const action = matchesShortcut(event, shortcuts.openTerminal) ? openTerminal
         : matchesShortcut(event, shortcuts.refresh) ? () => { if (!locked) void refresh('manual'); }
         : inTerminal ? null
-        : matchesShortcut(event, shortcuts.quickOpen) ? () => { if (repository && !locked) setModal('quickOpen'); }
         : matchesShortcut(event, shortcuts.openRepository) ? () => { if (!locked && desktop) void openRepository(); }
         : matchesShortcut(event, shortcuts.submit) ? () => { if (!locked) submit(); }
         : null;
@@ -733,11 +756,9 @@ export default function App() {
   const menuContent: Record<Menu, ReactNode> = {
     文件: <>
       {menuAction('打开仓库', () => { void openRepository(); }, locked || !desktop, 'openRepository')}
-      {menuAction('输入仓库路径', () => { setPathInput(''); setModal('path'); }, locked || !desktop)}
       {menuAction('克隆仓库', () => { setPathInput(''); setUrlInput(''); setModal('clone'); }, locked || !desktop)}
       {menuAction('初始化仓库', () => { setPathInput(''); setModal('init'); }, locked || !desktop)}
       <hr />
-      {menuAction('快速打开文件', () => setModal('quickOpen'), !repository || locked, 'quickOpen')}
       {menuAction('保存当前文件', saveCurrentFile, !canSaveCurrentFile, 'saveFile')}
       <hr />
       {menuAction('设置', () => setModal('settings'), locked)}
@@ -773,8 +794,7 @@ export default function App() {
   const submitModal = (event: FormEvent) => {
     event.preventDefault();
     if (locked) return;
-    if (modal === 'path') { discardFileDraft('all', () => discardConflictDraft(() => { void refresh('open', pathInput.trim()).then((ok) => { if (ok) setModal(null); }); })); }
-    else if (modal === 'init' || modal === 'clone') {
+    if (modal === 'init' || modal === 'clone') {
       const target = pathInput.trim();
       discardFileDraft('all', () => discardConflictDraft(() => {
         const openTarget = async () => { setModal(null); await refresh('open', target); };
@@ -797,7 +817,7 @@ export default function App() {
     {!desktop && <div className="preview-banner"><CodeXml size={14} /><span>界面预览 · 运行 <code>npm run tauri dev</code> 后可操作真实 Git 仓库</span></div>}
     {error && <div className="error-banner" role="alert"><CircleX size={15} /><strong>{error.message}</strong><button onClick={showOutput}>查看输出</button><span className="spacer" /><button className="icon-button" onClick={() => setError(null)} aria-label="关闭错误"><X size={14} /></button></div>}
     <div className="workbench">
-      <aside className="explorer"><div className="panel-heading"><span>资源管理器</span><span className="spacer" /><button className="icon-button" title="打开仓库" aria-label="资源管理器打开仓库" onClick={() => { void openRepository(); }} disabled={locked || !desktop}><FolderOpen size={14} /></button><button className="icon-button" title="初始化仓库" aria-label="初始化仓库" onClick={() => { setPathInput(''); setModal('init'); }} disabled={locked || !desktop}><Plus size={15} /></button></div>
+      <aside className="explorer"><div className="panel-heading"><span>资源管理器</span></div>
         <div className="explorer-search"><Search size={13} /><input placeholder="筛选分支" aria-label="筛选分支" value={repoSearch} onChange={(event) => setRepoSearch(event.target.value)} /></div>
         <div className="explorer-scroll"><CollapsibleSection title="本地分支" count={localBranches.length} collapsed={!branchQuery && Boolean(preferences.collapsedSections.local)} onToggle={() => toggleSection('local')} toggleDisabled={Boolean(branchQuery)} actions={<button className="icon-button" title="新建分支" aria-label="新建分支" onClick={() => { setBranchInput(''); setModal('branch'); }} disabled={!repository?.hasHead || locked}><Plus size={13} /></button>}>
           <BranchTree branches={localBranches} query={branchQuery} selected={historyScope.revision} collapsed={localTree.folders} onToggle={localTree.toggle}
@@ -821,15 +841,16 @@ export default function App() {
           {documentFile && <div className={`document-tab ${tab === 'document' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'document'} onClick={() => setTab('document')} title={documentFile.path}><FileCode2 size={14} /><span className="ellipsis">{documentFile.mode === 'blame' ? '批注 · ' : ''}{fileName(documentFile.path)}{documentDirty && ' •'}</span></button><button className="tab-close" aria-label="关闭文件内容或批注标签" title="关闭" disabled={locked} onClick={() => discardFileDraft('document', () => { setDocumentFile(null); if (tab === 'document') setTab('history'); })}><X size={12} /></button></div>}
           {conflictFile && <div className={`document-tab ${tab === 'conflict' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'conflict'} onClick={() => setTab('conflict')} title={conflictFile}><FileCode2 size={14} /><span className="ellipsis">冲突 · {fileName(conflictFile)}{conflictDirty && ' •'}</span></button><button className="tab-close" aria-label="关闭冲突编辑" onClick={() => discardConflictDraft(closeConflict)} disabled={locked}><X size={12} /></button></div>}
         </div>
-        {loading ? <div className="empty-state"><LoaderCircle size={30} className="spin" /><h3>正在打开仓库…</h3></div> : !repository ? <div className="welcome"><div className="welcome-topline"><img src={logo} width={18} height={18} alt="" /><span>RepoNook WORKBENCH</span><span className="version-pill">v0.1.0</span></div><h1>从一个仓库开始<span>让每次变更清晰可见。</span></h1><p className="welcome-description">在熟悉的工作台中管理代码、审查差异、追踪历史。</p><div className="welcome-actions"><button className="welcome-primary" disabled={!desktop || locked} onClick={() => { void openRepository(); }}><FolderOpen size={21} /><span><strong>打开本地仓库</strong><small>继续你的工作</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setUrlInput(''); setModal('clone'); }}><Download size={21} /><span><strong>克隆远程仓库</strong><small>从一个远程地址开始</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setModal('init'); }}><Plus size={21} /><span><strong>创建 Git 仓库</strong><small>记录项目的第一次提交</small></span><ChevronRight size={16} /></button></div><div className="welcome-bottom"><div><button className="text-button" disabled={!desktop || locked} onClick={() => { setPathInput(''); setModal('path'); }}>输入仓库路径 <ChevronRight size={12} /></button></div><div><h3><Files size={15} />一个完整的工作流</h3><p className="welcome-flow">查看变更 <ChevronRight size={11} /> 审查差异 <ChevronRight size={11} /> 暂存提交</p><p className="muted">系统 Git · 原生桌面 · 你的现有配置</p><div className="welcome-decoration"><GitCommitHorizontal size={17} /><span /><GitCommitHorizontal size={17} /><span /><GitFork size={17} /></div></div></div></div>
+        {loading ? <div className="empty-state"><LoaderCircle size={30} className="spin" /><h3>正在打开仓库…</h3></div> : !repository ? <div className="welcome"><div className="welcome-topline"><img src={logo} width={18} height={18} alt="" /><span>RepoNook WORKBENCH</span><span className="version-pill">v0.1.0</span></div><h1>从一个仓库开始<span>让每次变更清晰可见。</span></h1><p className="welcome-description">在熟悉的工作台中管理代码、审查差异、追踪历史。</p><div className="welcome-actions"><button className="welcome-primary" disabled={!desktop || locked} onClick={() => { void openRepository(); }}><FolderOpen size={21} /><span><strong>打开本地仓库</strong><small>继续你的工作</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setUrlInput(''); setModal('clone'); }}><Download size={21} /><span><strong>克隆远程仓库</strong><small>从一个远程地址开始</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setModal('init'); }}><Plus size={21} /><span><strong>创建 Git 仓库</strong><small>记录项目的第一次提交</small></span><ChevronRight size={16} /></button></div><div className="welcome-bottom"><div><h3><Files size={15} />一个完整的工作流</h3><p className="welcome-flow">查看变更 <ChevronRight size={11} /> 审查差异 <ChevronRight size={11} /> 暂存提交</p><p className="muted">系统 Git · 原生桌面 · 你的现有配置</p><div className="welcome-decoration"><GitCommitHorizontal size={17} /><span /><GitCommitHorizontal size={17} /><span /><GitFork size={17} /></div></div></div></div>
           : tab === 'document' || tab === 'conflict' || tab === 'diff' ? null
-          : tab === 'review' && review?.path === repository.path ? <DiffViewer diff={review.diff} selection={{ path: review.title, staged: false }} loading={false} error="" label="提交 / 储藏" />
-          : <History repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={!historyScope.file || historyScope.file.directory} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
+          : tab === 'review' && review?.path === repository.path ? <DiffViewer diff={review.diff} selection={{ path: review.title, staged: false }} loading={false} error="" label="提交 / 储藏" repositoryPath={repository.path} onLineHistory={openLineHistory} />
+          : <History outgoingHashes={outgoingHashes} repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={!historyScope.file || historyScope.file.directory} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
         {repository && (selection || tab === 'diff') && <DiffViewer diff={diff} selection={selection} loading={diffLoading} error={diffError} notice={diffNotice} onStageHunk={(hunk) => applyDiffHunk(hunk, false)} onDiscardHunk={(hunk) => applyDiffHunk(hunk, true)} busy={locked || Boolean(modal || confirmation)} dirty={diffDirty} draftRevision={diffDraftRevision}
           searchQuery={commitTabOpen && selection?.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
-          hidden={tab !== 'diff' || loading} repositoryPath={repository.path} onSave={saveFile('diff')} onDirty={setDiffDirty} saveRef={diffSave} onEditWorktree={() => { if (selection) openDocument({ path: selection.path, mode: 'file' }); }} />}
+          hidden={tab !== 'diff' || loading} repositoryPath={repository.path} onSave={saveFile('diff')} onDirty={setDiffDirty} saveRef={diffSave} onLineHistory={openLineHistory} onEditWorktree={() => { if (selection) openDocument({ path: selection.path, mode: 'file' }); }} />}
         {repository && <DocumentViewer repositoryPath={repository.path} selection={documentFile} hidden={tab !== 'document' || loading} onHistory={browseHistory} onEdit={gitSettings.editorPath ? editDocument : undefined}
-          busy={locked} onSave={saveFile('document')} onDirty={setDocumentDirty} saveRef={documentSave} />}
+          busy={locked} onSave={saveFile('document')} onDirty={setDocumentDirty} saveRef={documentSave}
+          onLineHistory={openLineHistory} />}
         {repository && conflictFile && <ConflictEditor key={`${repository.path}\0${conflictFile}`} repository={repository.path} file={conflictFile} active={tab === 'conflict' && !loading} locked={locked || Boolean(modal || confirmation)}
           layout={preferences.conflictLayout} onLayout={(conflictLayout) => patchPreferences({ conflictLayout })}
           onDirty={setConflictDirty} onResolved={closeConflict} onDiscardDraft={discardConflictDraft} perform={perform} onEdit={gitSettings.editorPath ? () => { void api.openExternalEditor(repository.path, conflictFile).catch(report); } : undefined} />}
@@ -849,10 +870,10 @@ export default function App() {
             query={commitSearchQuery} onQueryChange={(query) => setCommitSearch({ repository: repository.path, commit: inspectedCommit.hash, query })}
             collapsed={fileTreeCollapsed('history')} onToggle={(path) => toggleFileTree('history', path)} onOpen={openFile} onError={report} /> : <p className="panel-hint">选择提交，查看详情和变更文件。</p>}
         </div>}
-        {repository ? <Directory quickOpen={modal === 'quickOpen'} onCloseQuick={closeModal} key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)} onOpen={(entry) => openDocument({ path: entry.path, mode: 'file' })} onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}
+        {repository ? <Directory key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)} onOpen={(entry) => openDocument({ path: entry.path, mode: 'file' })} onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}
         <div className="git-changes-content" hidden={rightTab !== 'changes'}><div className="changes-branch"><GitBranch size={14} /><strong className="ellipsis">{repository?.branch ?? '未打开仓库'}</strong>{repository && <span className="count">{repository.files.length}</span>}</div>{repository?.operation && <div className="operation-state"><strong>正在进行 {repository.operation}</strong><p>{conflicted ? '打开未合并的文件，接受合并后继续。' : emptyCherryPick ? '当前挑拣没有待提交的更改。' : '可继续完成或中止当前操作。'}</p><div>{emptyCherryPick ? <button disabled={locked} onClick={actions.skipEmptyCherryPick}>跳过空提交</button> : <button disabled={locked || conflicted} onClick={actions.continueOperation}>继续操作</button>}<button disabled={locked} onClick={actions.abortOperation}>中止操作</button></div></div>}
         <div className="changes-scroll">
-          <Changes key={repository?.path ?? 'welcome'} working={workingFiles} staged={stagedFiles} unmerged={unmergedFiles} locked={locked} collapsed={preferences.collapsedSections} onToggle={toggleSection} onOpen={openFile} onHistory={(file) => browseFileHistory({ path: file.originalPath ?? file.path, directory: false })} onConflict={openConflict} onStash={repository?.hasHead && !repository.operation && !conflicted ? actions.createStash : undefined} onStage={stageFiles} onDiscard={discardFiles} rootLabel={repository?.path ?? ''} compact={preferences.compactChanges} treeCollapsed={fileTreeCollapsed} onTreeToggle={toggleFileTree} />
+          <Changes key={repository?.path ?? 'welcome'} working={workingFiles} staged={stagedFiles} unmerged={unmergedFiles} locked={locked} collapsed={preferences.collapsedSections} onToggle={toggleSection} onOpen={openFile} onOpenDocument={(file) => openDocument({ path: file.path, mode: 'file' })} onHistory={(file) => browseFileHistory({ path: file.originalPath ?? file.path, directory: false })} onConflict={openConflict} onStash={repository?.hasHead && !repository.operation && !conflicted ? actions.createStash : undefined} onStage={stageFiles} onDiscard={discardFiles} rootLabel={repository?.path ?? ''} compact={preferences.compactChanges} treeCollapsed={fileTreeCollapsed} onTreeToggle={toggleFileTree} />
           <CollapsibleSection title="储藏" count={repository?.stashes.length ?? 0} collapsed={Boolean(preferences.collapsedSections[`stashes:${repository?.path ?? ''}`])} onToggle={() => toggleSection(`stashes:${repository?.path ?? ''}`)} actions={<button className="icon-button" aria-label="储藏更改" title="储藏更改" onClick={() => actions.createStash()} disabled={locked || !repository?.hasHead || !repository.files.length || conflicted || Boolean(repository.operation)}><Plus size={14} /></button>}>
             {!!repository?.stashes.length && <div className="stash-repository" title={repository.path}>当前仓库：{repository.name}</div>}
             {repository?.stashes.map((stash) => <button className="stash-row" key={`${repository.path}:${stash.hash}`} aria-label={stash.message + ' ' + stash.reference} onClick={() => actions.showStash(stash)} onContextMenu={(event) => actions.stashContext(event, stash)} disabled={locked} title={stash.message + '\n右键应用、弹出或删除'}><FolderGit2 size={14} /><span className="ellipsis">{stash.message}</span><span className="muted">{stash.reference}</span></button>)}
@@ -876,11 +897,11 @@ export default function App() {
     {modal === 'tags' && repository && <TagList repository={repository} locked={locked} error={error && [error.message, error.details].filter(Boolean).join('\n') || undefined} perform={perform} onClose={closeModal}
       onOpen={(tag) => { setModal(null); browseHistory(`refs/tags/${tag.name}`, `标签 · ${tag.name}`); }} />}
     {modal === 'shortcuts' && <ShortcutsDialog shortcuts={preferences.shortcuts} onSave={(shortcuts) => { patchPreferences({ shortcuts }); setModal(null); }} onClose={() => setModal(null)} />}
-    {modal && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'quickOpen' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'path' ? '打开仓库' : modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
+    {modal && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
       {gitTask && <div className="git-task-progress"><span className="ellipsis" role="status">{gitTask.output.trimEnd().split('\n').at(-1) || busy}</span><button type="button" onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button></div>}
       {modal === 'about' ? <div className="about-content"><div className="about-brand"><img src={logo} width={36} height={36} alt="" /><h2>RepoNook <small>0.1.0</small></h2></div><p>管理仓库、审查差异、追踪提交历史。</p><p className="muted">使用系统 Git，兼容现有配置与凭据。</p><div className="about-tech"><span><Settings2 size={14} />{gitVersion}</span></div><button className="primary dialog-ok" onClick={closeModal}>确定</button></div>
         : <form className="dialog-form" onSubmit={submitModal}>
-          {(modal === 'path' || modal === 'clone' || modal === 'init') && <>{modal === 'clone' && <label>远程地址<input autoFocus value={urlInput} onChange={(event) => setUrlInput(event.target.value)} placeholder="https://github.com/owner/repository.git" required disabled={locked} /></label>}<label>{modal === 'clone' ? '目标目录（新目录或空目录）' : '仓库目录'}<div className="path-field"><input autoFocus={modal !== 'clone'} aria-label="仓库目录" value={pathInput} onChange={(event) => setPathInput(event.target.value)} placeholder="输入本地目录的完整路径" required disabled={locked} /><button type="button" className="icon-button" aria-label="浏览目录" onClick={() => { void chooseTarget(); }} disabled={locked}><FolderOpen size={16} /></button></div></label>{modal === 'init' && <p className="muted">在目标目录执行 git init，保留目录内现有文件。</p>}</>}
+          {(modal === 'clone' || modal === 'init') && <>{modal === 'clone' && <label>远程地址<input autoFocus value={urlInput} onChange={(event) => setUrlInput(event.target.value)} placeholder="https://github.com/owner/repository.git" required disabled={locked} /></label>}<label>{modal === 'clone' ? '目标目录（新目录或空目录）' : '仓库目录'}<div className="path-field"><input autoFocus={modal !== 'clone'} aria-label="仓库目录" value={pathInput} onChange={(event) => setPathInput(event.target.value)} placeholder="输入本地目录的完整路径" required disabled={locked} /><button type="button" className="icon-button" aria-label="浏览目录" onClick={() => { void chooseTarget(); }} disabled={locked}><FolderOpen size={16} /></button></div></label>{modal === 'init' && <p className="muted">在目标目录执行 git init，保留目录内现有文件。</p>}</>}
           {modal === 'branch' && <label>分支名称<input autoFocus value={branchInput} onChange={(event) => setBranchInput(event.target.value)} placeholder="feature/my-change" required disabled={locked} /></label>}
           {error && <p className="form-error">{error.message}</p>}
           <div className="dialog-actions"><button type="button" onClick={closeModal} disabled={locked}>取消</button><button type="submit" className="primary" disabled={locked}>{locked && <LoaderCircle size={14} className="spin" />}{locked ? busy || '正在打开…' : modal === 'clone' ? '确定克隆' : modal === 'init' ? '确定初始化' : modal === 'branch' ? '确定新建' : '确定打开'}</button></div>

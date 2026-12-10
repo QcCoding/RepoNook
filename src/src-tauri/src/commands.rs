@@ -81,6 +81,17 @@ pub async fn get_history(
 }
 
 #[tauri::command]
+pub async fn get_outgoing_commits(
+    path: String,
+    revision: Option<String>,
+) -> AppResult<Vec<String>> {
+    read_repository(path, move |root| {
+        git::outgoing_commits(root, revision.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_worktrees(
     state: State<'_, BackendState>,
     path: String,
@@ -202,6 +213,14 @@ pub async fn get_directory(path: String) -> AppResult<Vec<DirectoryEntry>> {
 }
 
 #[tauri::command]
+pub async fn search_directory(
+    path: String,
+    search: DirectorySearch,
+) -> AppResult<DirectorySearchResult> {
+    read_repository(path, move |root| git::search_directory(root, &search)).await
+}
+
+#[tauri::command]
 pub async fn get_directory_children(
     path: String,
     directory: String,
@@ -290,6 +309,34 @@ pub async fn get_blame(
 ) -> AppResult<BlameResult> {
     with_repository(state.inner().clone(), path, move |root| {
         git::blame_file(root, &file)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_line_annotations(
+    path: String,
+    file: String,
+    content: String,
+    revision: Option<String>,
+) -> AppResult<Vec<LineAttribution>> {
+    read_repository(path, move |root| match revision {
+        Some(revision) => git::revision_line_annotations(root, &file, &revision),
+        None => git::line_annotations(root, &file, &content),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_line_history(
+    path: String,
+    file: String,
+    revision: String,
+    line: usize,
+    skip: usize,
+) -> AppResult<LineHistoryPage> {
+    read_repository(path, move |root| {
+        git::line_history(root, &file, &revision, line, skip)
     })
     .await
 }
@@ -801,8 +848,7 @@ mod tests {
                     || !entry.name.starts_with('.'),
                     |directory| &entry.path == directory,
                 )
-        })
-        {
+        }) {
             let started = Instant::now();
             let entries =
                 tauri::async_runtime::block_on(get_directory_children(path, child.path.clone()))
