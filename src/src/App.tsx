@@ -117,6 +117,8 @@ export default function App() {
   latestDiff.current = { diff, dirty: diffDirty };
   const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null);
   const [inspectedCommit, setInspectedCommit] = useState<Commit | null>(null);
+  const [commitSearch, setCommitSearch] = useState({ repository: '', commit: '', query: '' });
+  const commitSearchQuery = commitSearch.repository === repository?.path && commitSearch.commit === inspectedCommit?.hash ? commitSearch.query : '';
   const [selectedHashes, setSelectedHashes] = useState<string[]>([]);
   const [historyScope, setHistoryScope] = useState<HistoryScope>(initialHistoryScope);
   const [historySearch, setHistorySearch] = useState('');
@@ -527,6 +529,7 @@ export default function App() {
     setSelectedCommit(commit); setSelectedHashes(hashes);
   };
   const showCommit = (commit: Commit, hashes: string[]) => {
+    if (!commitTabOpen || inspectedCommit?.hash !== commit.hash) setCommitSearch({ repository: repository?.path ?? '', commit: commit.hash, query: '' });
     selectCommit(commit, hashes); setInspectedCommit(commit); setTab('history'); setCommitTabOpen(true); setRightTab('commit');
   };
   const closeCommitTab = () => {
@@ -823,6 +826,7 @@ export default function App() {
           : tab === 'review' && review?.path === repository.path ? <DiffViewer diff={review.diff} selection={{ path: review.title, staged: false }} loading={false} error="" label="提交 / 储藏" />
           : <History repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={!historyScope.file || historyScope.file.directory} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
         {repository && (selection || tab === 'diff') && <DiffViewer diff={diff} selection={selection} loading={diffLoading} error={diffError} notice={diffNotice} onStageHunk={(hunk) => applyDiffHunk(hunk, false)} onDiscardHunk={(hunk) => applyDiffHunk(hunk, true)} busy={locked || Boolean(modal || confirmation)} dirty={diffDirty} draftRevision={diffDraftRevision}
+          searchQuery={commitTabOpen && selection?.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
           hidden={tab !== 'diff' || loading} repositoryPath={repository.path} onSave={saveFile('diff')} onDirty={setDiffDirty} saveRef={diffSave} onEditWorktree={() => { if (selection) openDocument({ path: selection.path, mode: 'file' }); }} />}
         {repository && <DocumentViewer repositoryPath={repository.path} selection={documentFile} hidden={tab !== 'document' || loading} onHistory={browseHistory} onEdit={gitSettings.editorPath ? editDocument : undefined}
           busy={locked} onSave={saveFile('document')} onDirty={setDocumentDirty} saveRef={documentSave} />}
@@ -842,6 +846,7 @@ export default function App() {
       </div>
         {commitTabOpen && repository && <div id="commit-changes" role="tabpanel" aria-labelledby="commit-changes-tab" className="commit-inspector" hidden={rightTab !== 'commit'}>
           {inspectedCommit ? <CommitChanges key={`${repository.path}\0${inspectedCommit.hash}`} repositoryPath={repository.path} commit={inspectedCommit} compact={preferences.compactChanges}
+            query={commitSearchQuery} onQueryChange={(query) => setCommitSearch({ repository: repository.path, commit: inspectedCommit.hash, query })}
             collapsed={fileTreeCollapsed('history')} onToggle={(path) => toggleFileTree('history', path)} onOpen={openFile} onError={report} /> : <p className="panel-hint">选择提交，查看详情和变更文件。</p>}
         </div>}
         {repository ? <Directory quickOpen={modal === 'quickOpen'} onCloseQuick={closeModal} key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)} onOpen={(entry) => openDocument({ path: entry.path, mode: 'file' })} onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}

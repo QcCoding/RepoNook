@@ -7,6 +7,7 @@ import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 import { DiffHorizontalScrollbars } from './DiffHorizontalScrollbars';
 import { useDiffPresentation } from '../lib/use-diff-presentation';
 import type { PresentedSection } from '../lib/diff-presentation';
+import { highlightSearch, matchesChangedLine } from '../lib/diff-search';
 import { normalizeLines, type SaveFile } from './FileEditor';
 import { DiffEditor } from './DiffEditor';
 
@@ -21,11 +22,12 @@ interface SplitProps {
   onStageHunk?: (row: number) => void; onDiscardHunk?: (row: number) => void;
   busy?: boolean; active: number; scrollTop: number; viewportHeight: number;
   presentation?: PresentedSection;
+  searchQuery?: string;
   editor?: { file: string; original: string; onSave: SaveFile; onDirty: (dirty: boolean) => void; busy: boolean; hidden: boolean; dirty: boolean; saveRef?: Ref<() => void> };
   draftRevision?: number;
 }
 
-function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision }: SplitProps) {
+function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabel, onStageHunk, onDiscardHunk, busy, active, scrollTop, viewportHeight, presentation, editor, draftRevision, searchQuery = '' }: SplitProps) {
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const panes = useRef<HTMLDivElement>(null);
@@ -71,9 +73,12 @@ function SplitSection({ rows, visibleRows, folds, onExpand, leftLabel, rightLabe
         </div>;
         const row = rows[index];
         const line = row[side];
+        const syntax = presentation?.rows[index]?.[side];
+        const spans = syntax?.length ? syntax : [{ text: line?.text.slice(1) || ' ', className: '' }];
+        const highlighted = line?.kind === 'add' || line?.kind === 'remove' ? highlightSearch(spans, searchQuery) : spans;
         return row.kind !== 'code' ? <div className="diff-side-row diff-meta" key={index}><span className="diff-meta-text">{row.text || ' '}</span></div>
           : <div className={`diff-side-row ${line?.kind ?? 'empty'} ${row.hunk !== null && row.hunk === active ? 'active-difference' : ''}`} key={index} data-hunk={row.hunk ?? undefined}>
-            <span className="diff-gutter"><span className="line-number">{line ? side === 'left' ? line.oldNumber : line.newNumber : ''}</span><span className="diff-sign">{line?.kind === 'remove' ? '−' : line?.kind === 'add' ? '+' : ' '}</span></span><code>{presentation?.rows[index]?.[side].length ? presentation.rows[index][side].map((span, token) => <span className={span.className || undefined} key={token}>{span.text}</span>) : line?.text.slice(1) || ' '}</code>
+            <span className="diff-gutter"><span className="line-number">{line ? side === 'left' ? line.oldNumber : line.newNumber : ''}</span><span className="diff-sign">{line?.kind === 'remove' ? '−' : line?.kind === 'add' ? '+' : ' '}</span></span><code>{highlighted.map((span, token) => <span className={span.className || undefined} key={token}>{span.text}</span>)}</code>
           </div>;
       })}
       {end < length && <div style={{ height: (length - end) * rowHeight }} aria-hidden="true" />}
@@ -96,9 +101,10 @@ interface Props {
   onStageHunk?: (row: number) => void; onDiscardHunk?: (row: number) => void; busy?: boolean; dirty?: boolean;
   hidden?: boolean; repositoryPath?: string; onSave?: SaveFile; onDirty?: (dirty: boolean) => void; draftRevision?: number; saveRef?: Ref<() => void>;
   onEditWorktree?: () => void;
+  searchQuery?: string;
 }
 
-export function DiffViewer({ diff, selection, loading, error, label, notice, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef, onEditWorktree }: Props) {
+export function DiffViewer({ diff, selection, loading, error, label, notice, onStageHunk, onDiscardHunk, busy, dirty, hidden, repositoryPath, onSave, onDirty, draftRevision, saveRef, onEditWorktree, searchQuery = '' }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const scroll = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
@@ -153,6 +159,24 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     if (scroll.current) scroll.current.scrollTop = 0;
     setViewport((previous) => ({ ...previous, top: 0 }));
   }, [selection?.path, selection?.staged, selection?.commit, selection?.baseline, selection?.originalPath, label]);
+  const searchTarget = useMemo(() => {
+    if (!searchQuery || !selection?.commit) return;
+    for (let section = 0; section < sections.length; section++) {
+      const row = sections[section].rows.findIndex((row) => matchesChangedLine(row.left, searchQuery) || matchesChangedLine(row.right, searchQuery));
+      if (row >= 0) return { section, row };
+    }
+  }, [sections, searchQuery, selection?.commit]);
+  // Keep navigation separate from syntax highlighting and manual fold/scroll changes.
+  const searchLayout = useRef(layouts);
+  searchLayout.current = layouts;
+  useLayoutEffect(() => {
+    if (!searchTarget || !scroll.current || hidden || loading || diff?.path !== selection?.path) return;
+    const row = searchLayout.current[searchTarget.section].rows.indexOf(searchTarget.row);
+    if (row < 0) return;
+    const panes = scroll.current.querySelector<HTMLElement>(`[data-diff-section="${searchTarget.section}"] .diff-panes`);
+    scroll.current.scrollTop = Math.max(0, (panes?.offsetTop ?? 0) + row * rowHeight - rowHeight * 2);
+    setViewport((previous) => ({ ...previous, top: scroll.current!.scrollTop }));
+  }, [searchTarget, selection, hidden, loading, diff]);
   useEffect(() => {
     const element = scroll.current;
     if (!element) return;
@@ -196,6 +220,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
       : <><div className="diff-scroll" ref={scroll} onScroll={(event) => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight || 600 })}>{sections.map((section, index) => <section key={index} className="diff-file" data-diff-section={index} aria-label={`文件差异 ${section.path}`}>
         {(sections.length > 1 || label) && <div className="diff-file-heading"><FileCode2 size={15} /><strong>{section.path}</strong></div>}
         <SplitSection key={key} rows={section.rows} visibleRows={layouts[index].rows} folds={layouts[index].folds}
+          searchQuery={selection.commit ? searchQuery : ''}
           onExpand={(fold) => setExpansion({ key, folds: new Set([...expanded, foldKey(index, fold)]) })}
           presentation={presentations[index]} leftLabel={leftLabel} rightLabel={rightLabel} onStageHunk={canAct ? onStageHunk : undefined} onDiscardHunk={canAct ? onDiscardHunk : undefined} busy={busy || loading || dirty} editor={editor} draftRevision={draftRevision} active={summary.blocks[active]?.hunk ?? -1} scrollTop={viewport.top} viewportHeight={viewport.height} />
       </section>)}</div><DiffHorizontalScrollbars container={scroll} sections={sections} /></>}

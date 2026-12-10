@@ -108,6 +108,39 @@ beforeEach(() => {
 });
 
 describe('file trees and directory review', () => {
+
+  it('searches the inspected commit, highlights the opened result and clears search when changing commits', async () => {
+    const { presentDiff } = await import('./lib/diff-presentation');
+    vi.stubGlobal('Worker', class {
+      onmessage: ((event: { data: ReturnType<typeof presentDiff> }) => void) | null = null;
+      postMessage(sections: Parameters<typeof presentDiff>[0]) { queueMicrotask(() => this.onmessage?.({ data: presentDiff(sections) })); }
+      terminate() { this.onmessage = null; }
+    });
+    const user = userEvent.setup(); const data = snapshot();
+    data.history.commits.push({ ...data.history.commits[0], hash: 'bbbbbbbbbbbbbbb', subject: 'older commit' });
+    mocks.repository.mockResolvedValue(data);
+    mocks.commitFiles.mockResolvedValue([{ path: 'match.ts', originalPath: null, status: 'M' }, { path: 'other.txt', originalPath: null, status: 'A' }]);
+    mocks.diff.mockImplementation(async (_repository: string, file: { path: string }) => ({ path: file.path, binary: false, truncated: false,
+      content: file.path === 'match.ts' ? '@@ -1 +1 @@\n-const value = "old";\n+const value = "new";\n' : '@@ -0,0 +1 @@\n+unrelated\n' }));
+    const { container } = render(<App />);
+    await user.click(screen.getByRole('button', { name: /打开本地仓库/ }));
+    fireEvent.contextMenu(await screen.findByRole('button', { name: /initial commit/ }));
+    await user.click(screen.getByRole('menuitem', { name: '查看提交详情' }));
+    await screen.findByRole('tree', { name: '提交文件目录树' });
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索当前提交变更内容' }), { target: { value: 'value = "new' } });
+    await user.click(await screen.findByTitle('match.ts'));
+    expect(screen.queryByTitle('other.txt')).toBeNull();
+    await waitFor(() => expect(Array.from(container.querySelectorAll('.diff-search-match')).map((span) => span.textContent).join('')).toBe('value = "new'));
+    await user.click(screen.getByRole('button', { name: '清空提交变更搜索' }));
+    expect(screen.getByTitle('other.txt')).toBeTruthy();
+    expect(container.querySelector('.diff-search-match')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索当前提交变更内容' }), { target: { value: 'old' } });
+    await user.click(screen.getByRole('tab', { name: '提交历史' }));
+    fireEvent.contextMenu(screen.getByRole('button', { name: /older commit/ }));
+    await user.click(screen.getByRole('menuitem', { name: '查看提交详情' }));
+    expect((screen.getByRole('textbox', { name: '搜索当前提交变更内容' }) as HTMLInputElement).value).toBe('');
+    expect(await screen.findByTitle('other.txt')).toBeTruthy();
+  });
   it('opens and closes the commit changes tab and shares the compact tree setting across changes', async () => {
     const user = userEvent.setup(); const data = snapshot();
     data.history.commits.push({ ...data.history.commits[0], hash: 'bbbbbbbbbbbbbbb', subject: 'older commit' });

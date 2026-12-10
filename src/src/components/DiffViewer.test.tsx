@@ -201,4 +201,24 @@ describe('full-file diff review', () => {
     fireEvent.click(screen.getByRole('button', { name: '下一处差异' }));
     expect(screen.getByText('1 / 2')).toBeTruthy();
   });
+
+  it('locates a search match in virtual rows, supports removed text and repositions on repeated file clicks', () => {
+    const content = '@@ -1,1600 +1,1600 @@\n' + Array.from({ length: 1600 }, (_, index) =>
+      `-${index === 1400 ? 'Needle old' : `old ${index}`}\n+${index === 1500 ? 'needle new' : `new ${index}`}\n`).join('');
+    const props = { diff: { path: 'large.txt', content, binary: false, truncated: false }, selection: { path: 'large.txt', staged: false, commit: 'abc' }, loading: false, error: '', searchQuery: 'needle' };
+    const { container, rerender } = render(<DiffViewer {...props} />);
+    const scroll = container.querySelector('.diff-scroll')!;
+    expect(scroll.scrollTop).toBe(1398 * 23);
+    expect(container.querySelector('.diff-search-match')?.textContent).toBe('Needle');
+    expect(container.querySelectorAll('.diff-side-row').length).toBeLessThan(300);
+    fireEvent.scroll(scroll, { target: { scrollTop: 0 } });
+    expect(container.querySelector('.diff-search-match')).toBeNull();
+    rerender(<DiffViewer {...props} selection={{ ...props.selection }} />);
+    expect(scroll.scrollTop).toBe(1398 * 23);
+    rerender(<DiffViewer {...props} searchQuery="needle new" />);
+    expect(scroll.scrollTop).toBe(1498 * 23);
+    expect(container.querySelector('.diff-search-match')?.textContent).toBe('needle new');
+    rerender(<DiffViewer {...props} searchQuery="" />);
+    expect(container.querySelector('.diff-search-match')).toBeNull();
+  });
 });
