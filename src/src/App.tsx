@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import {
   ArrowDownToLine, ArrowUpFromLine, Check,
-  ChevronRight, CircleCheck, CircleX, CodeXml, Download, FileCode2, Files,
+  ChevronRight, CircleCheck, CodeXml, Download, FileCode2, Files,
   FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitFork, HardDrive, History as HistoryIcon,
   Folders, LoaderCircle, Moon, PanelBottom, Plus, Search,
   Settings2, Sun, Terminal, X,
@@ -30,6 +30,7 @@ import { Directory } from './components/Directory';
 import { DocumentViewer, type DocumentSelection } from './components/DocumentViewer';
 import type { SaveFile } from './components/FileEditor';
 import { ConfirmationDialog } from './components/ConfirmationDialog';
+import { ErrorToastProvider, useErrorToast } from './components/ErrorToasts';
 import { CheckoutDialog } from './components/CheckoutDialog';
 import type { BranchTreeEntry } from './components/BranchTree';
 import { RepositorySelector } from './components/RepositorySelector';
@@ -41,7 +42,7 @@ import { ReflogDialog, WorktreeDialog } from './components/RepositoryManagement'
 import { TagList } from './components/TagList';
 import { remoteBranchName, tracks } from './lib/branches';
 import type { Confirmation } from './components/ConfirmationDialog';
-import type { ActionResult, AppError, Commit, DirectoryEntry, FileDiff, FileSelection, FileStatus, HistoryPage, LogEntry, Preferences, RemoteBranch, Repository, PerformAction, SyncOperation } from './types';
+import type { ActionResult, Commit, DirectoryEntry, FileDiff, FileSelection, FileStatus, HistoryPage, LogEntry, Preferences, RemoteBranch, Repository, PerformAction, SyncOperation } from './types';
 import type { BranchCheckout, CheckoutOutcome, CheckoutStrategy, LineHistoryEntry } from './types';
 
 type Modal = 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'worktrees' | 'reflog' | null;
@@ -67,6 +68,11 @@ function ToolButton({ children, label, onClick, disabled, primary = false }: { c
 }
 
 export default function App() {
+  return <ErrorToastProvider><Workbench /></ErrorToastProvider>;
+}
+
+function Workbench() {
+  const notifyError = useErrorToast();
   const [preferences, setPreferences] = useState<Preferences>(readPreferences);
   const startupPath = useRef(desktop ? preferences.lastRepositoryPath : null);
   const [repository, setRepository] = useState<Repository | null>(null);
@@ -86,7 +92,6 @@ export default function App() {
   const [busy, setBusy] = useState('');
   const busyRef = useRef(false);
   const [gitTask, setGitTask] = useState<{ id: string; output: string; cancelling: boolean } | null>(null);
-  const [error, setError] = useState<AppError | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const logId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -161,12 +166,16 @@ export default function App() {
     const text = body.length > 131072 ? `前面的输出已省略。\n${body.slice(-131072)}` : body;
     setLogs((previous) => [...previous.slice(-199), { id: ++logId.current, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), label, body: text, error: failed }]);
   }, []);
+  const showOutput = useCallback(() => {
+    setPreferences(previous => ({ ...previous, showOutput: true }));
+    setOutputRequest(value => value + 1);
+  }, []);
   const report = useCallback((value: unknown, label?: string) => {
     const issue = asError(value);
-    setError(issue); setOutputRequest((value) => value + 1);
+    notifyError(issue, showOutput);
     addLog(label ? `失败 · ${label}` : issue.message, [label ? issue.message : '', issue.details].filter(Boolean).join('\n'), true);
-    setPreferences((previous) => ({ ...previous, showOutput: true }));
-  }, [addLog]);
+    showOutput();
+  }, [addLog, notifyError, showOutput]);
 
   const changeHistoryScope = useCallback((scope: HistoryScope, preserve = false) => {
     scopeRef.current = scope;
@@ -257,7 +266,6 @@ export default function App() {
       }
       if (opening) {
         setPushTarget(null);
-        setError(null);
         setPreferences((previous) => ({ ...previous, lastRepositoryPath: next.path,
           recent: reason === 'open' ? [{ path: next.path, name: next.name, openedAt: new Date().toISOString() }, ...previous.recent.filter((item) => item.path !== next.path)].slice(0, 20) : previous.recent }));
         addLog('打开仓库', next.path);
@@ -274,7 +282,7 @@ export default function App() {
 
   const perform = useCallback<PerformAction>(async (label, operation, { after, refreshRepository = true } = {}) => {
     if (busyRef.current || (repoRef.current && terminalRunsRef.current[repoRef.current.path])) return;
-    busyRef.current = true; setBusy(label); setError(null);
+    busyRef.current = true; setBusy(label);
     addLog(`开始 · ${label}`);
     const currentPath = repoRef.current?.path;
     try {
@@ -437,7 +445,6 @@ export default function App() {
       } });
     };
     if (!discard) { apply(); return; }
-    setError(null);
     setConfirmation({ title: '撤销变更块',
       description: `将撤销 ${selected.path} 的第 ${hunk + 1} 个变更块。其他变更块及暂存内容保留。\n被丢弃的内容无法通过 RepoNook 恢复。`,
       confirmAction: '撤销', onConfirm: apply,
@@ -460,7 +467,6 @@ export default function App() {
     }, { refreshRepository: false });
   };
   const removeRecent = (item: { path: string; name: string }) => {
-    setError(null);
     setConfirmation({ title: '移除最近仓库', description: `从最近打开中移除 ${item.name}？\n${item.path}\n仅移除访问记录，保留磁盘仓库和当前会话。`, confirmAction: '移除',
       onConfirm: () => { setPreferences((previous) => ({ ...previous, recent: previous.recent.filter((entry) => entry.path !== item.path) })); setConfirmation(null); },
     });
@@ -705,7 +711,6 @@ export default function App() {
     setTerminalRequest({ repository, newSession });
   };
   const openTerminal = () => requestTerminal(false);
-  const showOutput = () => { patchPreferences({ showOutput: true }); setOutputRequest((value) => value + 1); };
   const copyRepositoryPath = async () => {
     if (!repository) return;
     try {
@@ -769,10 +774,10 @@ export default function App() {
       {menuAction('在文件管理器中显示', () => { if (repository) void api.reveal(repository.path).catch(report); }, !repository || !desktop)}
       <hr />
       {menuAction('新建并切换分支', () => { setBranchInput(''); setModal('branch'); }, !repository?.hasHead || locked)}
-      {menuAction('Reflog 恢复', () => { setError(null); setModal('reflog'); }, !repository || locked)}
-      {menuAction('工作树管理', () => { setError(null); setModal('worktrees'); }, !repository || locked)}
-      {menuAction('本地标签', () => { setError(null); setModal('tags'); }, !repository || locked)}
-      {menuAction('远程库与凭据', () => { setError(null); setModal('remotes'); }, !repository || locked)}
+      {menuAction('Reflog 恢复', () => setModal('reflog'), !repository || locked)}
+      {menuAction('工作树管理', () => setModal('worktrees'), !repository || locked)}
+      {menuAction('本地标签', () => setModal('tags'), !repository || locked)}
+      {menuAction('远程库与凭据', () => setModal('remotes'), !repository || locked)}
     </>,
     视图: <>
       {menuAction(repository?.detached ? '查看当前 HEAD 历史' : '查看当前分支历史', () => {
@@ -813,9 +818,8 @@ export default function App() {
       <select className="push-target" aria-label="推送目标" title={repository?.remotes.find((item) => item.name === pushRemote)?.pushUrl ?? '选择推送目标'} value={pushRemote} disabled={!repository?.remotes.length || locked}
         onChange={(event) => { if (repository) setPushTarget({ path: repository.path, name: event.target.value }); }}>
         {!repository?.remotes.length && <option value="">无推送目标</option>}{repository?.remotes.map((item, index) => <option value={item.name} key={item.name}>{item.name}{index === 0 ? '（默认）' : ''}</option>)}
-      </select><button className="icon-button" title="远程库与凭据" aria-label="远程库与凭据" disabled={!repository || locked} onClick={() => { setError(null); setModal('remotes'); }}><Settings2 size={15} /></button></div>
+      </select><button className="icon-button" title="远程库与凭据" aria-label="远程库与凭据" disabled={!repository || locked} onClick={() => setModal('remotes')}><Settings2 size={15} /></button></div>
     {!desktop && <div className="preview-banner"><CodeXml size={14} /><span>界面预览 · 运行 <code>npm run tauri dev</code> 后可操作真实 Git 仓库</span></div>}
-    {error && <div className="error-banner" role="alert"><CircleX size={15} /><strong>{error.message}</strong><button onClick={showOutput}>查看输出</button><span className="spacer" /><button className="icon-button" onClick={() => setError(null)} aria-label="关闭错误"><X size={14} /></button></div>}
     <div className="workbench">
       <aside className="explorer"><div className="panel-heading"><span>资源管理器</span></div>
         <div className="explorer-search"><Search size={13} /><input placeholder="筛选分支" aria-label="筛选分支" value={repoSearch} onChange={(event) => setRepoSearch(event.target.value)} /></div>
@@ -856,7 +860,7 @@ export default function App() {
           onDirty={setConflictDirty} onResolved={closeConflict} onDiscardDraft={discardConflictDraft} perform={perform} onEdit={gitSettings.editorPath ? () => { void api.openExternalEditor(repository.path, conflictFile).catch(report); } : undefined} />}
       </div><WorkbenchPanel repository={repository} logs={logs} showOutput={preferences.showOutput} height={preferences.outputHeight} theme={preferences.theme} fontSize={preferences.fontSize} terminalRequest={terminalRequest} outputRequest={outputRequest} liveOutput={gitTask?.output}
         onShowOutput={(showOutput) => patchPreferences({ showOutput })} onHeight={(outputHeight) => patchPreferences({ outputHeight })} onBusy={terminalBusy} onNewTerminal={() => requestTerminal(true)} canOpenTerminal={Boolean(repository && desktop && !loading)}
-        onClear={() => { setError(null); setConfirmation({ title: '清空输出', description: '清空当前会话的全部 Git 输出记录？清空后无法恢复。', confirmAction: '清空', onConfirm: () => { setLogs([]); setConfirmation(null); } }); }} />
+        onClear={() => { setConfirmation({ title: '清空输出', description: '清空当前会话的全部 Git 输出记录？清空后无法恢复。', confirmAction: '清空', onConfirm: () => { setLogs([]); setConfirmation(null); } }); }} />
       </main>
       <Splitter label="调整更改面板宽度" value={preferences.rightWidth} min={260} max={560} reverse onChange={(rightWidth) => patchPreferences({ rightWidth })} />
       <aside className="changes-panel"><div className="right-panel-header"><div className="right-panel-tabs" role="tablist" aria-label="右侧面板">
@@ -886,15 +890,15 @@ export default function App() {
     </div>
     <footer className="statusbar"><span className="status-brand"><img src={logo} width={16} height={16} alt="" /></span>{repository ? <><span><GitBranch size={12} />{repository.branch}</span><span><Files size={12} />{repository.files.length} 个更改</span></> : <span><CircleCheck size={12} />就绪</span>}<span className="spacer" />{(busy || loading || refreshing) && <span><LoaderCircle size={12} className="spin" />{busy || (loading ? '打开仓库…' : '刷新中…')}</span>}{gitTask && !modal && <button onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button>}<button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
     {actions.dialogs}
-    {confirmation && <ConfirmationDialog request={confirmation} busy={locked} error={error?.message} onClose={() => { if (!locked) setConfirmation(null); }} />}
-    {checkoutPrompt && <CheckoutDialog name={checkoutPrompt.request.name} preview={checkoutPrompt.preview} busy={locked} error={error?.message}
+    {confirmation && <ConfirmationDialog request={confirmation} busy={locked} onClose={() => { if (!locked) setConfirmation(null); }} />}
+    {checkoutPrompt && <CheckoutDialog name={checkoutPrompt.request.name} preview={checkoutPrompt.preview} busy={locked}
       onClose={() => { if (!locked) setCheckoutPrompt(null); }} onConfirm={(strategy) => runCheckout(checkoutPrompt.request, undefined, strategy)} />}
-    {modal === 'remotes' && repository && <RemoteManager key={repository.path} repository={repository} busy={locked} error={error} run={perform} onClose={() => { if (!locked) setModal(null); }} />}
+    {modal === 'remotes' && repository && <RemoteManager key={repository.path} repository={repository} busy={locked} run={perform} onClose={() => { if (!locked) setModal(null); }} />}
     {modal === 'settings' && <SettingsDialog settings={gitSettings} fontSize={preferences.fontSize} onClose={closeModal}
       onSaved={(value, fontSize) => { setGitSettings(value); patchPreferences({ fontSize }); setModal(null); }} />}
-    {modal === 'reflog' && repository && <ReflogDialog repository={repository} locked={locked} error={error?.message} perform={perform} onClose={closeModal} />}
-    {modal === 'worktrees' && repository && <WorktreeDialog repository={repository} locked={locked} error={error?.message} perform={perform} onClose={closeModal} onOpen={path => { setModal(null); void openRepository(path); }} />}
-    {modal === 'tags' && repository && <TagList repository={repository} locked={locked} error={error && [error.message, error.details].filter(Boolean).join('\n') || undefined} perform={perform} onClose={closeModal}
+    {modal === 'reflog' && repository && <ReflogDialog repository={repository} locked={locked} perform={perform} onClose={closeModal} />}
+    {modal === 'worktrees' && repository && <WorktreeDialog repository={repository} locked={locked} perform={perform} onClose={closeModal} onOpen={path => { setModal(null); void openRepository(path); }} />}
+    {modal === 'tags' && repository && <TagList repository={repository} locked={locked} perform={perform} onClose={closeModal}
       onOpen={(tag) => { setModal(null); browseHistory(`refs/tags/${tag.name}`, `标签 · ${tag.name}`); }} />}
     {modal === 'shortcuts' && <ShortcutsDialog shortcuts={preferences.shortcuts} onSave={(shortcuts) => { patchPreferences({ shortcuts }); setModal(null); }} onClose={() => setModal(null)} />}
     {modal && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
@@ -903,7 +907,6 @@ export default function App() {
         : <form className="dialog-form" onSubmit={submitModal}>
           {(modal === 'clone' || modal === 'init') && <>{modal === 'clone' && <label>远程地址<input autoFocus value={urlInput} onChange={(event) => setUrlInput(event.target.value)} placeholder="https://github.com/owner/repository.git" required disabled={locked} /></label>}<label>{modal === 'clone' ? '目标目录（新目录或空目录）' : '仓库目录'}<div className="path-field"><input autoFocus={modal !== 'clone'} aria-label="仓库目录" value={pathInput} onChange={(event) => setPathInput(event.target.value)} placeholder="输入本地目录的完整路径" required disabled={locked} /><button type="button" className="icon-button" aria-label="浏览目录" onClick={() => { void chooseTarget(); }} disabled={locked}><FolderOpen size={16} /></button></div></label>{modal === 'init' && <p className="muted">在目标目录执行 git init，保留目录内现有文件。</p>}</>}
           {modal === 'branch' && <label>分支名称<input autoFocus value={branchInput} onChange={(event) => setBranchInput(event.target.value)} placeholder="feature/my-change" required disabled={locked} /></label>}
-          {error && <p className="form-error">{error.message}</p>}
           <div className="dialog-actions"><button type="button" onClick={closeModal} disabled={locked}>取消</button><button type="submit" className="primary" disabled={locked}>{locked && <LoaderCircle size={14} className="spin" />}{locked ? busy || '正在打开…' : modal === 'clone' ? '确定克隆' : modal === 'init' ? '确定初始化' : modal === 'branch' ? '确定新建' : '确定打开'}</button></div>
         </form>}
     </Dialog>}

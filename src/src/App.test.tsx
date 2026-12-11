@@ -500,7 +500,8 @@ describe('file trees and directory review', () => {
     expect(mocks.repository).toHaveBeenCalledTimes(1);
     mocks.ignore.mockRejectedValueOnce({ message: '.gitignore 已变化，请重新确认' });
     await user.click(within(second).getByRole('button', { name: '确定忽略' }));
-    await waitFor(() => expect(within(screen.getByRole('dialog')).getByText('.gitignore 已变化，请重新确认')).toBeTruthy());
+    expect((await screen.findByRole('alert')).textContent).toContain('.gitignore 已变化，请重新确认');
+    expect(within(second).queryByRole('alert')).toBeNull();
     expect(mocks.repository).toHaveBeenCalledTimes(2);
     expect(mocks.ignore).toHaveBeenCalledWith(path, { path: 'notes.txt', directory: false, trackedPaths: ['notes.txt'], fingerprint: 'checked' });
   });
@@ -1402,7 +1403,7 @@ describe('change review and repository isolation', () => {
     expect(mocks.repository).toHaveBeenCalledTimes(1);
     mocks.discard.mockRejectedValueOnce({ message: '文件或暂存版本已变化，请重新确认撤销' });
     await user.click(await screen.findByRole('button', { name: '确定撤销' }));
-    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('已变化'));
+    expect((await screen.findByRole('alert')).textContent).toContain('已变化');
     expect(mocks.discard).toHaveBeenCalledWith(path, [
       { path: 'notes.txt', untracked: true, fingerprint: 'snapshot' }, { path: 'second.txt', untracked: true, fingerprint: 'snapshot' },
     ]);
@@ -1895,7 +1896,7 @@ it('confirms hunk discard, keeps the snapshot on failure and refreshes after suc
   fireEvent.click(discard);
   mocks.applyDiffHunk.mockRejectedValueOnce({ message: '差异已变化' });
   await user.click(screen.getByRole('button', { name: '确定撤销' }));
-  await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('差异已变化'));
+  expect((await screen.findByRole('alert')).textContent).toContain('差异已变化');
   expect(mocks.applyDiffHunk).toHaveBeenCalledWith(path, 'notes.txt', content, 1, 'discard');
   expect(mocks.diff).toHaveBeenCalledTimes(1);
   mocks.diff.mockResolvedValue({ path: 'notes.txt', content: '@@ -1 +1 @@\n-old\n+first\n', binary: false, truncated: false });

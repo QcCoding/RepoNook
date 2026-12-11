@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { FolderOpen } from 'lucide-react';
-import { api, asError, desktop } from '../lib/api';
+import { api, desktop } from '../lib/api';
 import type { GitSettings } from '../types';
+import { useErrorToast } from './ErrorToasts';
 import { Dialog } from './Dialog';
 
 export const defaultGitSettings: GitSettings = { gitPath: '', userName: '', userEmail: '', editorPath: '' };
@@ -12,7 +13,7 @@ export function SettingsDialog({ settings, fontSize, onSaved, onClose }: {
   const [draft, setDraft] = useState(settings);
   const [size, setSize] = useState(fontSize);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const notifyError = useErrorToast();
   const fields = [
     { key: 'gitPath', label: 'Git 可执行文件', file: true, placeholder: '使用系统 PATH' },
     { key: 'userName', label: '默认提交者姓名', file: false, placeholder: '使用 Git 配置' },
@@ -21,23 +22,22 @@ export function SettingsDialog({ settings, fontSize, onSaved, onClose }: {
   ] as const;
   return <Dialog title="设置" busy={saving} onClose={onClose}>
     <form className="dialog-form" onSubmit={(event) => {
-      event.preventDefault(); setSaving(true); setError('');
+      event.preventDefault(); setSaving(true);
       void (desktop ? api.saveSettings(draft) : Promise.resolve(draft))
         .then((saved) => onSaved(saved, size))
-        .catch((reason: unknown) => setError(asError(reason).message))
+        .catch(notifyError)
         .finally(() => setSaving(false));
     }}>
       {fields.map(({ key, label, file, placeholder }) => <label key={key}>{label}<div className="path-field">
         <input aria-label={label} value={draft[key]} placeholder={placeholder} disabled={saving || !desktop} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
         {file && <button type="button" className="icon-button" aria-label={`选择${label}`} disabled={saving || !desktop} onClick={() => {
           void api.chooseExecutable(label).then((path) => { if (path) setDraft((previous) => ({ ...previous, [key]: path })); })
-            .catch((reason: unknown) => setError(asError(reason).message));
+            .catch(notifyError);
         }}><FolderOpen size={15} /></button>}
       </div></label>)}
       <label>界面和命令行字号<select value={size} disabled={saving} onChange={(event) => setSize(Number(event.target.value))}>
         {[11, 12, 13, 14, 15, 16].map((value) => <option key={value} value={value}>{value} px</option>)}
       </select></label>
-      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" disabled={saving} onClick={onClose}>取消</button><button type="submit" className="primary" disabled={saving}>{saving ? '正在保存…' : '确定保存'}</button></div>
     </form>
   </Dialog>;

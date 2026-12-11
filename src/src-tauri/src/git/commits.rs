@@ -149,7 +149,7 @@ pub fn commit_task(
             .output()?,
         "无法检查待提交内容",
     )?;
-    let files = parse_status(&status.stdout)?;
+    let files = file_changes(parse_status(&status.stdout)?);
     if files.iter().any(|f| f.conflicted) {
         return Err(AppError::new("请先解决冲突", ""));
     }

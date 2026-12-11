@@ -432,16 +432,18 @@ fn upstream_counts(track: &str) -> Option<BranchSync> {
     Some(sync)
 }
 
+fn file_changes(mut entries: Vec<FileStatus>) -> Vec<FileStatus> {
+    // With --untracked-files=all, Git still reports embedded repositories as "?? dir/".
+    entries.retain(|entry| !(entry.untracked && entry.path.ends_with('/')));
+    entries
+}
+
 pub fn changed_files(path: &Path) -> AppResult<Vec<FileStatus>> {
-    changes::status(path)
+    Ok(file_changes(changes::status(path)?))
 }
 
 pub fn repository(path: &Path) -> AppResult<Repository> {
-    let status = run(
-        path,
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        "无法读取工作区状态",
-    )?;
+    let files = changed_files(path)?;
     let head = optional(path, &["rev-parse", "--verify", "HEAD"]);
     let has_head = !head.is_empty();
     let symbolic = optional(path, &["symbolic-ref", "--quiet", "HEAD"]);
@@ -518,7 +520,7 @@ pub fn repository(path: &Path) -> AppResult<Repository> {
         upstream,
         ahead: sync.map_or(0, |value| value.ahead),
         behind: sync.map_or(0, |value| value.behind),
-        files: parse_status(&status.stdout)?,
+        files,
         branches,
         remotes,
         merging: !optional(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_empty(),

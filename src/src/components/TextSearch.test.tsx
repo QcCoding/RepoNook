@@ -4,6 +4,7 @@ import { EditorView } from '@codemirror/view';
 import { FileEditor } from './FileEditor';
 import { DiffViewer } from './DiffViewer';
 import { ShortcutsDialog } from './ShortcutsDialog';
+import { ErrorToastProvider } from './ErrorToasts';
 import { defaultShortcuts, readShortcuts, ShortcutContext } from '../lib/shortcuts';
 import { installBrowserDefaultGuards } from '../lib/browser-defaults';
 
@@ -105,7 +106,7 @@ it('finds and highlights the live editable diff without losing its draft or save
 
 it('saves a custom find shortcut and rejects conflicts', () => {
   const save = vi.fn();
-  render(<ShortcutsDialog shortcuts={defaultShortcuts} onSave={save} onClose={vi.fn()} />);
+  render(<ErrorToastProvider><ShortcutsDialog shortcuts={defaultShortcuts} onSave={save} onClose={vi.fn()} /></ErrorToastProvider>);
   const button = screen.getByRole('button', { name: '修改查找文本快捷键' });
   fireEvent.click(button); fireEvent.keyDown(button, { key: 's', ctrlKey: true });
   expect(screen.getByRole('alert').textContent).toContain('保存当前文件');

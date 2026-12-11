@@ -1503,6 +1503,41 @@ fn credentials_are_shared_only_by_the_same_repository_and_url_and_cleaned_on_rem
 }
 
 #[test]
+fn file_changes_and_commit_all_exclude_untracked_directory_records() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "tracked.txt", "base\n");
+    let directory = "Program/PublishModules";
+    let nested = path.join(directory);
+    fs::create_dir_all(&nested).unwrap();
+    run(&nested, ["init"], "init embedded repo").unwrap();
+    assert!(changes::status(path)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.untracked && entry.path == "Program/PublishModules/"));
+    assert!(repository(path).unwrap().files.is_empty());
+    assert!(changed_files(path).unwrap().is_empty());
+
+    fs::write(path.join("tracked.txt"), "modified\n").unwrap();
+    fs::write(path.join("Program/new.txt"), "new\n").unwrap();
+    let files = changed_files(path).unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files
+        .iter()
+        .any(|entry| entry.path == "tracked.txt" && entry.unstaged));
+    assert!(files
+        .iter()
+        .any(|entry| entry.path == "Program/new.txt" && entry.untracked));
+    let paths: Vec<_> = files.into_iter().map(|entry| entry.path).collect();
+    commit_with_worktree(path, "commit visible files", false, Some(&paths)).unwrap();
+    assert_eq!(
+        optional(path, &["ls-tree", "-r", "--name-only", "HEAD"]),
+        "Program/new.txt\ntracked.txt"
+    );
+    assert!(changed_files(path).unwrap().is_empty());
+}
+
+#[test]
 fn porcelain_preserves_spaces_newlines_and_rename_paths() {
     let files = parse_status(" M 中文 space.txt\0R  new name.txt\0old name.txt\0?? line\nbreak.txt\0MM both.txt\0UU conflict.txt\0".as_bytes()).unwrap();
     assert_eq!(files[0].path, "中文 space.txt");

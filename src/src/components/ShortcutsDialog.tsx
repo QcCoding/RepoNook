@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useErrorToast } from './ErrorToasts';
 import { Dialog } from './Dialog';
 import { captureShortcut, defaultShortcuts, formatShortcut, shortcutActions, shortcutConflict, shortcutIds } from '../lib/shortcuts';
 import type { ShortcutAction, Shortcuts } from '../lib/shortcuts';
@@ -7,7 +8,7 @@ export function ShortcutsDialog({ shortcuts, onSave, onClose }: { shortcuts: Sho
   const [draft, setDraft] = useState(shortcuts);
   const [capture, setCapture] = useState<ShortcutAction | null>(null);
   const [discard, setDiscard] = useState(false);
-  const [error, setError] = useState('');
+  const notifyError = useErrorToast();
   const close = () => {
     if (shortcutIds.some((id) => draft[id] !== shortcuts[id])) {
       setCapture(null);
@@ -26,24 +27,23 @@ export function ShortcutsDialog({ shortcuts, onSave, onClose }: { shortcuts: Sho
       <div className="shortcut-list">{shortcutIds.map((id) => <div key={id}>
         <span>{shortcutActions[id][0]}</span>
         <button type="button" aria-label={`修改${shortcutActions[id][0]}快捷键`} aria-pressed={capture === id}
-          onClick={() => { setCapture(id); setError(''); }}
+          onClick={() => setCapture(id)}
           onBlur={() => setCapture(null)}
           onKeyDown={(event) => {
             if (capture !== id || event.key === 'Tab') return;
             event.preventDefault();
             event.stopPropagation();
-            if (event.key === 'Escape') { setCapture(null); setError(''); return; }
+            if (event.key === 'Escape') { setCapture(null); return; }
             const binding = captureShortcut(id, event.nativeEvent);
             if (!binding) return;
             const next = { ...draft, [id]: binding };
             const conflict = shortcutConflict(next, id);
-            if (conflict) { setError(`此组合已用于「${shortcutActions[conflict][0]}」。`); return; }
-            setDraft(next); setCapture(null); setError('');
+            if (conflict) { notifyError(`此组合已用于「${shortcutActions[conflict][0]}」。`); return; }
+            setDraft(next); setCapture(null);
           }}><kbd>{capture === id ? '按下新组合' : formatShortcut(draft[id])}</kbd></button>
       </div>)}</div>
-      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-actions">
-        <button onClick={() => { setDraft(defaultShortcuts); setCapture(null); setError(''); }}>重置</button>
+        <button onClick={() => { setDraft(defaultShortcuts); setCapture(null); }}>重置</button>
         <button className="primary" onClick={() => onSave(draft)}>确定</button>
       </div>
     </div>
