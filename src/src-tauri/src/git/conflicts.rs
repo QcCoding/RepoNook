@@ -90,6 +90,60 @@ fn snapshot(path: &Path, file: &str) -> AppResult<ConflictSnapshot> {
     })
 }
 
+// Recreate the marker blocks with ancestor sections, without touching the
+// working tree or index. Labels are fixed so refreshes return identical text.
+fn ancestor_merge(
+    result: Option<&str>,
+    ours: Option<&str>,
+    base: Option<&str>,
+    theirs: Option<&str>,
+    width: usize,
+) -> AppResult<Option<String>> {
+    let (Some(result), Some(ours), Some(base), Some(theirs)) = (result, ours, base, theirs) else {
+        return Ok(None);
+    };
+    let marker = "<".repeat(width);
+    if base.is_empty() || !result.lines().any(|line| line.starts_with(&marker)) {
+        return Ok(None);
+    }
+    let mut directory = tempfile::Builder::new();
+    directory.prefix("reponook-merge-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        directory.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let temp = directory.tempdir()?;
+    for (name, version) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+        fs::write(temp.path().join(name), version)?;
+    }
+    let width = width.to_string();
+    let merge = |style| {
+        raw(
+            Some(temp.path()),
+            [
+                "merge-file",
+                "-p",
+                style,
+                "--marker-size",
+                &width,
+                "ours",
+                "base",
+                "theirs",
+            ],
+        )
+    };
+    let mut output = merge("--zdiff3")?;
+    if output.status.code() == Some(129) {
+        output = merge("--diff3")?;
+    }
+    // Positive exit codes up to 127 are conflict counts from merge-file.
+    if !matches!(output.status.code(), Some(1..=127)) {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(output.stdout).ok())
+}
+
 fn read_versions(path: &Path, file: &str, state: ConflictSnapshot) -> AppResult<ConflictFile> {
     let mut versions = [None, None, None];
     for entry in state.entries {
@@ -120,6 +174,13 @@ fn read_versions(path: &Path, file: &str, state: ConflictSnapshot) -> AppResult<
         .filter(|size| (1..=MAX_DIFF_BYTES).contains(size))
         .unwrap_or(7);
     Ok(ConflictFile {
+        ancestor_merge: ancestor_merge(
+            state.result.as_deref(),
+            ours.as_deref(),
+            base.as_deref(),
+            theirs.as_deref(),
+            marker_size,
+        )?,
         marker_size,
         base,
         ours,

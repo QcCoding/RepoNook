@@ -2633,10 +2633,13 @@ fn merge_conflicts_can_abort_and_continue() {
     assert_eq!(conflict.base.as_deref(), Some("base\n"));
     assert_eq!(conflict.ours.as_deref(), Some("main\n"));
     assert_eq!(conflict.theirs.as_deref(), Some("topic\n"));
+    let reference = conflict.ancestor_merge.as_deref().unwrap();
+    assert!(reference.replace("\r\n", "\n").contains("||||||| base\nbase\n======="));
     fs::write(path.join("a.txt"), "external edit\n").unwrap();
     assert!(save_conflict(path, "a.txt", &conflict.fingerprint, Some("stale\n".into())).is_err());
     assert!(stage_conflict(path, "a.txt", &conflict.fingerprint).is_err());
     let conflict = read_conflict(path, "a.txt").unwrap();
+    assert!(conflict.ancestor_merge.is_none());
     let saved = save_conflict(
         path,
         "a.txt",

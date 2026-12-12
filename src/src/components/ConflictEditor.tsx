@@ -1,10 +1,10 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
 import { defaultKeymap, history, historyKeymap, invertedEffects } from '@codemirror/commands';
-import { Compartment, EditorState } from '@codemirror/state';
-import { drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view';
+import { Compartment, EditorState, StateEffect, StateField, type Range, type Text } from '@codemirror/state';
+import { Decoration, type DecorationSet, drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { Check, ChevronDown, ChevronUp, Settings2 } from 'lucide-react';
-import { chooseConflictSide, conflictBlocks, conflictRanges, setConflictRanges } from '../lib/conflict-blocks';
+import { chooseConflictSide, conflictBlocks, conflictRanges, mergeDraft, setConflictRanges } from '../lib/conflict-blocks';
 import type { ConflictRange, ConflictSide } from '../lib/conflict-blocks';
 import { api, asError } from '../lib/api';
 import type { ConflictFile, ConflictLayout, PerformAction } from '../types';
@@ -21,6 +21,41 @@ interface Props {
 const sides = ['theirs', 'ours'] as const;
 const sideLabels = { theirs: '传入', ours: '当前' } as const;
 const lineCount = (text: string) => text.split('\n').length - Number(text.endsWith('\n'));
+
+const greenLine = Decoration.line({ class: 'merge-highlight-line' });
+const baseLine = Decoration.line({ class: 'merge-conflict-line' });
+function highlightLines(doc: Text, from: number, to: number, lines: Range<Decoration>[], decoration = greenLine) {
+  const last = Math.max(from, to - 1);
+  for (let pos = doc.lineAt(from).from; pos <= last; pos = doc.lineAt(pos).to + 1) {
+    lines.push(decoration.range(pos));
+  }
+}
+
+const restoreEditedLines = StateEffect.define<DecorationSet>();
+const editedLines = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(previous, tr) {
+    for (const effect of tr.effects) if (effect.is(restoreEditedLines)) return effect.value;
+    if (!tr.docChanged) return previous;
+    const mapped = previous.map(tr.changes);
+    if (tr.effects.some(effect => effect.is(setConflictRanges))) return mapped;
+    const add: Range<Decoration>[] = [];
+    tr.changes.iterChangedRanges((_from, _to, from, to) => highlightLines(tr.newDoc, from, to, add));
+    const touched = new Set(add.map(line => line.from));
+    return mapped.update({ filter: from => !touched.has(from), add, sort: true });
+  },
+  provide: field => EditorView.decorations.from(field),
+});
+
+const conflictLines = EditorView.decorations.compute([conflictRanges], state => {
+  const lines: Range<Decoration>[] = [];
+  for (const range of state.field(conflictRanges)) {
+    if (range.from === range.to) continue;
+    const decoration = range.choice === 'base' || range.choice === 'manual' ? baseLine : greenLine;
+    highlightLines(state.doc, range.from, range.to, lines, decoration);
+  }
+  return Decoration.set(lines, true);
+});
 
 export function ConflictEditor(props: Props) {
   const localRevision = useContext(LocalUpdateContext);
@@ -69,14 +104,8 @@ export function ConflictEditor(props: Props) {
 
 function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onResolved, onEdit, perform, conflict, onReload, stale }:
   Props & { conflict: ConflictFile; onReload: () => void; stale: boolean }) {
-  const original = conflict.result ?? '';
-  const blocks = useMemo(() => conflictBlocks(original, conflict.markerSize).map(block => ({
-    ...block, lines: Math.max(1, lineCount(block.ours), lineCount(block.theirs)),
-  })), [original, conflict.markerSize]);
-  const initialRanges = useMemo(() => blocks.map(({ start, end }): ConflictRange =>
-    ({ from: start, to: end, choice: 'unresolved' })), [blocks]);
-  const context = useMemo(() => [...blocks.map(({ start }, index) => original.slice(blocks[index - 1]?.end ?? 0, start)),
-    original.slice(blocks.at(-1)?.end ?? 0)], [original, blocks]);
+  const initial = useMemo(() => mergeDraft(conflict), [conflict]);
+  const { blocks, context, text: original, ranges: initialRanges } = initial;
   const [draft, setDraft] = useState({ text: original, ranges: initialRanges as readonly ConflictRange[] });
   const [saved, setSaved] = useState(conflict);
   const [deleted, setDeleted] = useState(conflict.result === null);
@@ -86,24 +115,29 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
   const editor = useRef<EditorView>(null);
   const readOnly = useMemo(() => new Compartment(), []);
   const sources = useRef<Partial<Record<ConflictSide, HTMLDivElement | null>>>({});
+  const scrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const result = deleted ? null : draft.text;
-  const dirty = result !== saved.result;
+  const usingBase = draft.ranges.filter(range => range.choice === 'base').length;
+  const dirty = saved !== conflict ? result !== saved.result :
+    deleted !== (conflict.result === null) || draft.text !== original || usingBase !== blocks.length;
   const remaining = useMemo(() => deleted ? 0 : conflictBlocks(draft.text, conflict.markerSize).length,
     [deleted, draft.text, conflict.markerSize]);
 
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   useLayoutEffect(() => {
-    const view = new EditorView({
-      parent: host.current!,
+    const view = editor.current;
+    const selection = view?.state.selection.main;
+    const state = EditorState.create({
       doc: original,
+      selection: selection && { anchor: Math.min(selection.anchor, original.length), head: Math.min(selection.head, original.length) },
       extensions: [
         EditorState.lineSeparator.of('\n'), EditorState.tabSize.of(4),
         EditorView.contentAttributes.of({ 'aria-label': '合并结果', spellcheck: 'false' }),
         history(), lineNumbers(), drawSelection(), keymap.of([...defaultKeymap, ...historyKeymap]),
-        conflictRanges.init(() => initialRanges),
-        invertedEffects.of(transaction => transaction.docChanged
-          ? [setConflictRanges.of(transaction.startState.field(conflictRanges))] : []),
-        readOnly.of([]),
+        conflictRanges.init(() => initialRanges), conflictLines, editedLines,
+        invertedEffects.of(tr => tr.docChanged || tr.effects.some(effect => effect.is(setConflictRanges))
+          ? [setConflictRanges.of(tr.startState.field(conflictRanges)), restoreEditedLines.of(tr.startState.field(editedLines))] : []),
+        readOnly.of([EditorState.readOnly.of(locked || conflict.result === null), EditorView.editable.of(!locked && conflict.result !== null)]),
         EditorView.updateListener.of(({ state, docChanged, transactions }) => {
           if (docChanged || transactions.some(transaction => transaction.effects.some(effect => effect.is(setConflictRanges)))) {
             setDraft({ text: state.doc.toString(), ranges: state.field(conflictRanges) });
@@ -111,43 +145,62 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
         }),
       ],
     });
-    editor.current = view;
-    return () => { view.destroy(); editor.current = null; };
-  }, [readOnly]);
-  useLayoutEffect(() => {
-    const view = editor.current;
-    if (!view) return;
-    const top = view.scrollDOM.scrollTop; const left = view.scrollDOM.scrollLeft;
-    if (view.state.doc.toString() !== original) view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: original },
-      selection: { anchor: Math.min(view.state.selection.main.anchor, original.length), head: Math.min(view.state.selection.main.head, original.length) },
-      effects: setConflictRanges.of(initialRanges),
-    });
-    else view.dispatch({ effects: setConflictRanges.of(initialRanges) });
-    view.scrollDOM.scrollTop = top; view.scrollDOM.scrollLeft = left;
+    if (view) {
+      const { scrollTop, scrollLeft } = view.scrollDOM;
+      view.setState(state);
+      view.scrollDOM.scrollTop = scrollTop; view.scrollDOM.scrollLeft = scrollLeft;
+    } else editor.current = new EditorView({ parent: host.current!, state });
     setDraft({ text: original, ranges: initialRanges }); setSaved(conflict); setDeleted(conflict.result === null);
     setPosition(previous => Math.min(previous, Math.max(0, blocks.length - 1)));
   }, [conflict, original, initialRanges, blocks.length]);
+  useLayoutEffect(() => () => { editor.current?.destroy(); editor.current = null; }, []);
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: readOnly.reconfigure([
       EditorState.readOnly.of(locked || deleted), EditorView.editable.of(!locked && !deleted),
     ]) });
   }, [locked, deleted, readOnly]);
 
+  const syncScroll = (source: EventTarget) => {
+    const panes = [sources.current.theirs, sources.current.ours, editor.current?.scrollDOM];
+    if (!(source instanceof HTMLElement) || !panes.includes(source)) return;
+    const top = source.scrollTop;
+    const limit = source.scrollHeight - source.clientHeight;
+    const positions = scrollPositions.current;
+    if (limit <= 0 || top === (positions.get(source) ?? 0)) return;
+    positions.set(source, top);
+    const progress = Math.max(0, Math.min(1, top / limit));
+    for (const pane of panes) {
+      if (!pane || pane === source || !pane.clientHeight) continue;
+      pane.scrollTop = progress * (pane.scrollHeight - pane.clientHeight);
+      // Browsers round offsets. Remember the actual value so the resulting
+      // scroll event doesn't drive the other panes back in the opposite direction.
+      positions.set(pane, pane.scrollTop);
+    }
+  };
   const navigate = (index: number) => {
     setPosition(index);
+    // Navigation targets the same conflict even when filtering or edits put
+    // it at different scroll percentages in the three panes.
     for (const pane of Object.values(sources.current)) {
       const row = pane?.querySelector<HTMLElement>(`[data-conflict-index="${index}"]`);
-      if (pane && row) pane.scrollTop = row.offsetTop;
+      if (pane && row) {
+        pane.scrollTop = row.offsetTop;
+        scrollPositions.current.set(pane, pane.scrollTop);
+      }
     }
+    const view = editor.current;
     const from = draft.ranges[index]?.from;
-    if (from !== undefined) editor.current?.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+    if (view && from !== undefined) {
+      const line = view.lineBlockAt(from);
+      view.scrollDOM.scrollTop = view.documentPadding.top + line.top - (view.scrollDOM.clientHeight - line.height) / 2;
+      scrollPositions.current.set(view.scrollDOM, view.scrollDOM.scrollTop);
+    }
   };
   const take = (side: ConflictSide, index?: number) => {
     const view = editor.current;
     if (!view) return;
     if (blocks.length) {
-      const update = chooseConflictSide(blocks, original, view.state.field(conflictRanges), side, index);
+      const update = chooseConflictSide(blocks, view.state.field(conflictRanges), side, index);
       view.dispatch({ changes: update.changes, effects: setConflictRanges.of(update.ranges) });
       if (index !== undefined) setPosition(index);
     } else {
@@ -161,7 +214,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
   const accept = () => {
     if (locked || remaining || stale) return;
     void perform('接受合并', async () => {
-      const value = dirty ? await api.saveConflict(repository, file, saved.fingerprint, result) : saved;
+      const value = result !== saved.result ? await api.saveConflict(repository, file, saved.fingerprint, result) : saved;
       setSaved({ ...value, result });
       return api.stageConflict(repository, file, value.fingerprint);
     }, { after: onResolved });
@@ -195,16 +248,12 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
     </div>
     <div className="merge-status" role="status">
       {blocks.length > 0 && <span>第 {position + 1} 处 / 共 {blocks.length} 处</span>}
-      <span>剩余 {remaining} 处冲突</span>
+      <span>{blocks.length && !remaining ? `${usingBase} 处使用旧版本` : `剩余 ${remaining} 处冲突`}</span>
     </div>
-    <div className={`merge-panes merge-${layout}`}>
+    <div className={`merge-panes merge-${layout}`} onScrollCapture={event => syncScroll(event.target)}>
       {sides.map(side => <section key={side} className={`merge-pane merge-${side}`} aria-label={sideLabels[side]}>
         <h3>{sideLabels[side]}</h3>
-        <div className="merge-source" ref={node => { sources.current[side] = node; }} onScroll={event => {
-          if (layout === 'stacked') return;
-          const other = sources.current[side === 'ours' ? 'theirs' : 'ours'];
-          if (other && other.scrollTop !== event.currentTarget.scrollTop) other.scrollTop = event.currentTarget.scrollTop;
-        }}>
+        <div className="merge-source" ref={node => { sources.current[side] = node; }}>
           {blocks.length ? blocks.map((block, index) => {
             const { choice } = draft.ranges[index];
             const chosen = choice === side || choice === 'both';
@@ -214,7 +263,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
                 <input type="checkbox" aria-label={`第 ${index + 1} 处采用${sideLabels[side]}`}
                   title={choice === 'manual' ? '此处已手动编辑' : `采用${sideLabels[side]}`}
                   disabled={locked || deleted || choice === 'manual'} checked={chosen} onChange={() => take(side, index)} />
-                <pre style={{ minHeight: `calc(${block.lines} * var(--merge-line-height))` }}>
+                <pre style={{ minHeight: `calc(${Math.max(1, lineCount(block.ours), lineCount(block.theirs))} * var(--merge-line-height))` }}>
                   {block[side] || <span className="muted">删除此段</span>}
                 </pre>
               </div>
@@ -224,9 +273,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
         </div>
       </section>)}
       <section className="merge-pane merge-result" aria-label="结果">
-        <header><h3>合并结果</h3><label className="checkbox-field">
-          <input type="checkbox" checked={deleted} disabled={locked} onChange={event => setDeleted(event.target.checked)} />删除文件
-        </label></header>
+        <header><h3>合并结果</h3></header>
         <div className="merge-result-code" ref={host} hidden={deleted} />
         {deleted && <p className="merge-empty">接受合并后将删除此文件。</p>}
       </section>

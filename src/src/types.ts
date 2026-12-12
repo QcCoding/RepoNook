@@ -48,7 +48,7 @@ export type GitOperation =
   | { kind: 'continue' | 'abort'; operation: string };
 export interface RelatedCommits { parents: Commit[]; children: Commit[] }
 export interface FileDiff { path: string; content: string; patch?: string; worktree?: string; historySource?: { revision: string; files: Record<string, string> }; binary: boolean; truncated: boolean }
-export interface ConflictFile { markerSize?: number; base: string | null; ours: string | null; theirs: string | null; result: string | null; fingerprint: string }
+export interface ConflictFile { markerSize?: number; ancestorMerge?: string | null; base: string | null; ours: string | null; theirs: string | null; result: string | null; fingerprint: string }
 export type ConflictLayout = 'mixed' | 'columns' | 'stacked';
 export interface CommitFile { path: string; status: string; originalPath: string | null }
 export interface ActionResult { message: string; stdout: string; stderr: string }

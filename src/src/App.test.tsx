@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditorView } from '@codemirror/view';
+import { redo, undo } from '@codemirror/commands';
 import type { DirectoryEntry, FileStatus, HistoryPage, Repository as RepositoryState, TerminalEvent } from './types';
 
 type Repository = RepositoryState & { history: HistoryPage };
@@ -2112,7 +2113,10 @@ it('reviews aligned conflict blocks, keeps manual edits, and accepts the complet
   const input = await screen.findByRole('textbox', { name: '合并结果' });
   const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!;
   const accept = screen.getByRole('button', { name: '接受合并' }) as HTMLButtonElement;
-  expect(accept.disabled).toBe(true);
+  expect(editor.state.doc.toString()).toBe('base1\r\nbetween\r\nbase2\r\n');
+  const baseLines = () => Array.from(input.querySelectorAll('.merge-conflict-line'), line => line.textContent?.trim());
+  expect(baseLines()).toEqual(['base1', 'base2']);
+  expect(accept.disabled).toBe(false);
   const layout = screen.getByRole('combobox', { name: '合并编辑器布局' });
   expect((layout as HTMLSelectElement).value).toBe('mixed');
   await user.selectOptions(layout, 'columns');
@@ -2127,24 +2131,88 @@ it('reviews aligned conflict blocks, keeps manual edits, and accepts the complet
   const chooseCurrent = screen.getByRole('checkbox', { name: '第 2 处采用当前' }) as HTMLInputElement;
   const chooseIncoming = screen.getByRole('checkbox', { name: '第 2 处采用传入' }) as HTMLInputElement;
   await user.click(chooseCurrent);
+  expect(editor.state.doc.toString()).toBe('base1\r\nbetween\r\nours2\r\n');
   await user.click(chooseIncoming);
-  expect(editor.state.doc.toString()).toBe(makeBlock(1) + 'between\r\nours2\r\ntheirs2\r\n');
+  expect(editor.state.doc.toString()).toBe('base1\r\nbetween\r\nours2\r\ntheirs2\r\n');
+  expect(Array.from(input.querySelectorAll('.merge-highlight-line'), line => line.textContent?.trim())).toEqual(['ours2', 'theirs2']);
+  expect(baseLines()).toEqual(['base1']);
   await user.click(chooseCurrent);
   expect(chooseCurrent.checked).toBe(false);
   expect(chooseIncoming.checked).toBe(true);
-  expect(editor.state.doc.toString()).toBe(makeBlock(1) + 'between\r\ntheirs2\r\n');
-  expect(accept.disabled).toBe(true);
+  expect(editor.state.doc.toString()).toBe('base1\r\nbetween\r\ntheirs2\r\n');
+  await user.click(chooseIncoming);
+  expect(editor.state.doc.toString()).toBe('base1\r\nbetween\r\nbase2\r\n');
+  expect(input.querySelector('.merge-highlight-line')).toBeNull();
+  expect(baseLines()).toEqual(['base1', 'base2']);
   expect(mocks.saveConflict).not.toHaveBeenCalled();
 
-  act(() => editor.dispatch({ changes: { from: 0, to: makeBlock(1).length, insert: 'manual1\r\n' } }));
+  act(() => editor.dispatch({ changes: { from: 0, to: 'base1\r\n'.length, insert: 'manual1\r\n' } }));
   const editBetween = editor.state.doc.toString().indexOf('between');
   act(() => editor.dispatch({ changes: { from: editBetween, to: editBetween + 'between'.length, insert: 'auto plus edit' } }));
+  expect(Array.from(input.querySelectorAll('.merge-highlight-line'), line => line.textContent?.trim())).toEqual(['manual1', 'auto plus edit']);
+  act(() => { undo(editor); });
+  expect(editor.state.doc.toString()).toContain('between');
+  act(() => { redo(editor); });
+  expect(input.querySelectorAll('.merge-highlight-line')).toHaveLength(2);
   await user.click(screen.getByRole('button', { name: '全部采用当前' }));
   expect(editor.state.doc.toString()).toBe('manual1\r\nauto plus edit\r\nours2\r\n');
   expect(chooseCurrent.checked).toBe(true);
   expect(accept.disabled).toBe(false);
   await user.click(accept);
   await waitFor(() => expect(mocks.saveConflict).toHaveBeenCalledWith(path, 'notes.txt', 'before', 'manual1\r\nauto plus edit\r\nours2\r\n'));
+  await waitFor(() => expect(mocks.stageConflict).toHaveBeenCalledWith(path, 'notes.txt', 'saved'));
+});
+
+it('synchronizes vertical scrolling from each merge pane across different content heights', async () => {
+  const user = userEvent.setup(); const data = snapshot(); data.operation = 'merge';
+  data.files = [{ ...data.files[0], indexStatus: 'U', worktreeStatus: 'U', conflicted: true, untracked: false }];
+  mocks.repository.mockResolvedValue(data);
+  mocks.conflict.mockResolvedValue({ base: 'old', ours: 'ours', theirs: 'theirs', result: 'draft', fingerprint: 'before' });
+  render(<App />); await open(user); await user.click(within(screen.getByLabelText('未合并文件')).getByText('notes.txt'));
+  const input = await screen.findByRole('textbox', { name: '合并结果' });
+  const panes = [
+    screen.getByRole('region', { name: '传入' }).querySelector<HTMLElement>('.merge-source')!,
+    screen.getByRole('region', { name: '当前' }).querySelector<HTMLElement>('.merge-source')!,
+    input.closest<HTMLElement>('.cm-scroller')!,
+  ];
+  const limits = [120, 120, 360];
+  panes.forEach((pane, i) => {
+    Object.defineProperties(pane, { clientHeight: { value: 100 }, scrollHeight: { value: limits[i] + 100 } });
+    pane.scrollLeft = 12 * i;
+  });
+  const layout = screen.getByRole('combobox', { name: '合并编辑器布局' });
+  for (const mode of ['mixed', 'columns', 'stacked']) {
+    await user.selectOptions(layout, mode);
+    for (const [i, progress] of [0.5, 1, 0].entries()) {
+      panes[i].scrollTop = limits[i] * progress;
+      fireEvent.scroll(panes[i]);
+      expect(panes.map(pane => pane.scrollTop)).toEqual(limits.map(limit => limit * progress));
+      expect(panes.map(pane => pane.scrollLeft)).toEqual([0, 12, 24]);
+    }
+  }
+});
+
+it('accepts the common ancestor for unchecked stash conflicts and keeps already merged changes', async () => {
+  const user = userEvent.setup(); const data = snapshot();
+  data.files = [{ ...data.files[0], indexStatus: 'U', worktreeStatus: 'U', conflicted: true, untracked: false }];
+  const block = (ours: string, theirs: string) => `<<<<<<< Updated upstream\r\n${ours}=======\r\n${theirs}>>>>>>> Stashed changes\r\n`;
+  const conflict = {
+    base: 'start\nold one\nshared\nold two',
+    ours: 'start\nours\nshared\n', theirs: 'start\ntheirs\nshared\nnew two',
+    result: 'auto-merged\r\nstart\r\n' + block('ours\r\n', 'theirs\r\n') + 'shared\r\n' + block('', 'new two\r\n'),
+    fingerprint: 'before',
+  };
+  mocks.repository.mockResolvedValue(data); mocks.conflict.mockResolvedValue(conflict);
+  mocks.saveConflict.mockImplementation(async (_repo, _file, _expected, result) => ({ ...conflict, result, fingerprint: 'saved' }));
+  mocks.stageConflict.mockResolvedValue({ message: '已暂存', stdout: '', stderr: '' });
+  render(<App />); await open(user); await user.click(within(screen.getByLabelText('未合并文件')).getByText('notes.txt'));
+  const input = await screen.findByRole('textbox', { name: '合并结果' });
+  const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!;
+  const expected = 'auto-merged\r\nstart\r\nold one\r\nshared\r\nold two';
+  expect(editor.state.doc.toString()).toBe(expected);
+  expect(mocks.saveConflict).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '接受合并' }));
+  await waitFor(() => expect(mocks.saveConflict).toHaveBeenCalledWith(path, 'notes.txt', 'before', expected));
   await waitFor(() => expect(mocks.stageConflict).toHaveBeenCalledWith(path, 'notes.txt', 'saved'));
 });
 
@@ -2157,7 +2225,8 @@ it('accepts the missing side of a modify/delete conflict as a deletion', async (
   mocks.stageConflict.mockResolvedValue({ message: '已暂存', stdout: '', stderr: '' });
   render(<App />); await open(user); await user.click(within(screen.getByLabelText('未合并文件')).getByText('notes.txt'));
   await user.click(await screen.findByRole('button', { name: '采用传入文件' }));
-  expect((screen.getByRole('checkbox', { name: '删除文件' }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByRole('checkbox', { name: '删除文件' })).toBeNull();
+  expect(screen.getByText('接受合并后将删除此文件。')).toBeDefined();
   await user.click(screen.getByRole('button', { name: '接受合并' }));
   await waitFor(() => expect(mocks.saveConflict).toHaveBeenCalledWith(path, 'notes.txt', 'before', null));
   await waitFor(() => expect(mocks.stageConflict).toHaveBeenCalledWith(path, 'notes.txt', 'saved'));

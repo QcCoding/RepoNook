@@ -354,6 +354,7 @@ pub struct DiffHistorySource {
 #[serde(rename_all = "camelCase")]
 pub struct ConflictFile {
     pub marker_size: usize,
+    pub ancestor_merge: Option<String>,
     pub base: Option<String>,
     pub ours: Option<String>,
     pub theirs: Option<String>,
