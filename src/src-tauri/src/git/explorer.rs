@@ -31,7 +31,11 @@ pub(super) fn entry_path(root: &Path, file: &str) -> AppResult<PathBuf> {
 }
 
 pub fn open_external_editor(path: &Path, file: &str) -> AppResult<()> {
-    let editor = crate::settings::current().editor_path;
+    let mut settings = crate::settings::current();
+    let editor = settings
+        .project_editors
+        .remove(&display_path(path))
+        .unwrap_or(settings.editor_path);
     if editor.is_empty() {
         return Err(AppError::new("请先在设置中选择外部编辑器", ""));
     }
@@ -479,7 +483,7 @@ pub fn file_history(
         format!("--max-count={}", skip.saturating_add(PAGE_SIZE + 1)),
     );
     // --follow with --skip can count revisions before path simplification.
-    history_search::read_page(path, args, skip, "")
+    history_search::read_page(path, args, skip, "", None)
 }
 
 pub(super) fn file_history_args(

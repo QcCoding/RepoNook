@@ -2,6 +2,8 @@ import { createContext } from 'react';
 
 export const shortcutActions = {
   openRepository: ['打开仓库', 'Mod+O'],
+  quickOpen: ['快速打开文件', 'Mod+P'],
+  commandPalette: ['命令面板', 'Mod+Shift+P'],
   refresh: ['刷新仓库', 'Mod+R'],
   submit: ['提交更改', 'Mod+Enter'],
   openTerminal: ['打开命令行', 'Mod+Backquote'],

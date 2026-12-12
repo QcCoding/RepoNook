@@ -1,6 +1,30 @@
 use super::*;
 use tempfile::{tempdir, TempDir};
 
+#[test]
+fn session_backup_protects_new_edits_and_restores_untracked_files() {
+    let repo = fixture();
+    let root = repo.path();
+    add_commit(root, "a.txt", "old\n");
+    fs::write(root.join("a.txt"), "modified\n").unwrap();
+    fs::write(root.join("b.txt"), [0, 1, 2]).unwrap();
+    let slot = RecoverySlot::default();
+    let files = preview_discard(root, &["a.txt".into(), "b.txt".into()]).unwrap();
+    backup_discard(root, &files, &slot).unwrap();
+    assert!(!root.join("b.txt").exists());
+    fs::write(root.join("b.txt"), "other").unwrap();
+    assert!(recover_discard(root, &slot).is_err());
+    assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "other");
+    fs::remove_file(root.join("b.txt")).unwrap();
+    recover_discard(root, &slot).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "modified\n"
+    );
+    assert_eq!(fs::read(root.join("b.txt")).unwrap(), [0, 1, 2]);
+    assert!(recover_discard(root, &slot).is_err());
+}
+
 fn fixture() -> TempDir {
     let folder = tempdir().unwrap();
     run(folder.path(), ["init", "-b", "main"], "init").unwrap();
@@ -41,6 +65,74 @@ fn add_commit(path: &Path, file: &str, contents: &str) {
     fs::write(path.join(file), contents).unwrap();
     stage(path, &[file.to_owned()], false).unwrap();
     commit(path, "test: fixture commit", false).unwrap();
+}
+
+#[test]
+fn rebase_validates_snapshot_and_history_filters_match_before_paging() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "base", "base");
+    run(path, ["branch", "topic"], "branch").unwrap();
+    add_commit(path, "other", "new");
+    let base = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["switch", "topic"], "switch").unwrap();
+    add_commit(path, "topic", "change");
+    let head = resolve_commit(path, "HEAD").unwrap();
+    let op = |tip: &str| GitOperation::Rebase {
+        expected_branch: "topic".into(),
+        expected_head: head.clone(),
+        target: "main".into(),
+        expected_target: tip.into(),
+        plan: vec![],
+    };
+    assert!(execute_operation(path, op(&head)).is_err());
+    execute_operation(path, op(&base)).unwrap();
+    assert_eq!(resolve_commit(path, "HEAD^").unwrap(), base);
+    assert_eq!(merged_branches(path).unwrap()["main"], base);
+    let mut search = HistorySearch {
+        filters: Some(HistoryFilters {
+            path: "topic".into(),
+            author: "REPONOOK".into(),
+            ..Default::default()
+        }),
+        query: String::new(),
+        skip: 0,
+        revision: None,
+        divergence: false,
+        file: None,
+    };
+    assert_eq!(search_history(path, &search).unwrap().commits.len(), 1);
+    search.filters.as_mut().unwrap().until = "2000-01-01".into();
+    assert!(search_history(path, &search).unwrap().commits.is_empty());
+}
+
+#[test]
+fn lease_push_requires_exact_remote_tip_and_address() {
+    let repo = fixture();
+    let path = repo.path();
+    let remote = tempdir().unwrap();
+    run(remote.path(), ["init", "--bare", "-b", "main"], "init").unwrap();
+    let url = remote.path().to_str().unwrap();
+    run(path, ["remote", "add", "origin", url], "remote").unwrap();
+    add_commit(path, "one", "1");
+    let head = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["push", "origin", "main"], "push").unwrap();
+    add_commit(path, "two", "2");
+    run(path, ["push", "origin", "main"], "push").unwrap();
+    let next = resolve_commit(path, "HEAD").unwrap();
+    run(path, ["reset", "--mixed", &head], "rewind fixture").unwrap();
+    let request = |tip: &str, address: &str| GitOperation::LeasePush {
+        expected_branch: "main".into(),
+        expected_head: head.clone(),
+        remote: "origin".into(),
+        expected_url: address.into(),
+        expected_remote: tip.into(),
+    };
+    assert!(execute_operation(path, request(&next, "different")).is_err());
+    assert!(execute_operation(path, request(&head, url)).is_err());
+    assert_eq!(resolve_commit(remote.path(), "HEAD").unwrap(), next);
+    execute_operation(path, request(&next, url)).unwrap();
+    assert_eq!(resolve_commit(remote.path(), "HEAD").unwrap(), head);
 }
 
 #[test]
@@ -1777,6 +1869,16 @@ fn fetch_fixture() -> (TempDir, TempDir) {
     (source, target)
 }
 
+fn assert_active_ref_lock(details: &str) {
+    // Git 2.52 reports a failed ref transaction differently from older versions.
+    assert!(
+        details.contains("cannot lock ref 'refs/remotes/origin/main'")
+            || details
+                .contains("fetching ref refs/remotes/origin/main failed: reference already exists"),
+        "{details}"
+    );
+}
+
 fn lock_reference(path: &Path, reference: &str) -> PathBuf {
     let lock = lock_root(path).unwrap().join(format!("{reference}.lock"));
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
@@ -1871,9 +1973,7 @@ fn fetch_reports_a_failed_retry_when_a_valid_ref_is_also_locked() {
     assert!(error.message.contains("获取远程 origin"));
     assert!(error.details.contains("could not delete reference"));
     assert!(error.details.contains("跳过清理后的获取仍失败"));
-    assert!(error
-        .details
-        .contains("cannot lock ref 'refs/remotes/origin/main'"));
+    assert_active_ref_lock(&error.details);
     assert_eq!(
         optional(path, &["rev-parse", "refs/remotes/origin/main"]),
         before
@@ -1892,9 +1992,7 @@ fn fetch_does_not_reclassify_a_valid_ref_lock_as_a_cleanup_warning() {
     add_commit(source.path(), "new.txt", "new content\n");
 
     let error = sync(path, "fetch").unwrap_err();
-    assert!(error
-        .details
-        .contains("cannot lock ref 'refs/remotes/origin/main'"));
+    assert_active_ref_lock(&error.details);
     assert!(!error.details.contains("跳过清理"));
     assert_eq!(
         optional(path, &["rev-parse", "refs/remotes/origin/main"]),
@@ -2175,6 +2273,7 @@ fn browsing_scoped_history_never_checks_out_and_comparison_has_direction() {
     assert_eq!(current.commits.len(), 1);
     assert_eq!(current.commits[0].hash, base);
     let search = HistorySearch {
+        filters: None,
         query: scoped.commits[0].hash.clone(),
         skip: 0,
         revision: None,
@@ -3166,6 +3265,7 @@ fn history_search_finds_older_commits_and_paginates_matches() {
         .iter()
         .any(|c| c.subject.contains("unique")));
     let mut search = HistorySearch {
+        filters: None,
         query: "UNIQUE".into(),
         skip: 0,
         revision: Some("refs/heads/main".into()),

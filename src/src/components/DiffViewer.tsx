@@ -6,6 +6,8 @@ import { rightDiffContent } from '../lib/line-history';
 import type { DiffFold, SplitDiffRow } from '../lib/display';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 import { DiffHorizontalScrollbars } from './DiffHorizontalScrollbars';
+import { UnifiedDiff } from './UnifiedDiff';
+import { Rows2 } from 'lucide-react';
 import { useDiffPresentation } from '../lib/use-diff-presentation';
 import type { PresentedSection } from '../lib/diff-presentation';
 import { highlightSearch, matchesChangedLine } from '../lib/diff-search';
@@ -149,6 +151,8 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
   const scroll = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const [active, setActive] = useState(-1);
+  const [unified, setUnified] = useState(false);
+  const reviewing = !!(unified && !dirty && diff?.content && !diff.binary && !selection?.targetLine);
   const [historySection, setHistorySection] = useState<number | null>(null);
   const [editorDraft, setEditorDraft] = useState<{ key: string; original: string; value: string; revision?: number }>();
   const key = JSON.stringify([repositoryPath, selection, label]);
@@ -180,7 +184,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     (['left', 'right'] as const).flatMap(side => row[side] && !(editable && side === 'right')
       ? [{ id: `${sectionIndex}:${rowIndex}:${side}`, text: row[side].text.slice(1) }] : [])))
     .concat(editable ? [{ id: 'editor', text: editorText }] : []), [sections, editable, editorText]);
-  const find = useTextSearch(segments, key, !hidden && Boolean(selection && sections.length));
+  const find = useTextSearch(segments, key, !hidden && !reviewing && Boolean(selection && sections.length));
   const finding = find.open && Boolean(find.query);
   const targetLocation = useMemo(() => {
     if (!selection?.targetLine) return;
@@ -270,7 +274,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update); observer.observe(element);
     return () => observer.disconnect();
-  }, [Boolean(sections.length), loading && !diff, error && !diff, selection?.path, hidden]);
+  }, [Boolean(sections.length), loading && !diff, error && !diff, selection?.path, hidden, reviewing]);
   const navigate = (direction: number) => {
     if (!summary.blocks.length || !scroll.current) return;
     const index = active < 0 ? direction > 0 ? 0 : summary.blocks.length - 1 : (active + direction + summary.blocks.length) % summary.blocks.length;
@@ -283,6 +287,8 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
   const canAct = selection && !selection.staged && !selection.commit && !selection.baseline && !selection.originalPath && !label && !diff?.binary && !diff?.truncated && !error;
   const leftLabel = label ? '旧版本' : selection?.commit ? '父提交' : selection?.staged || selection?.baseline ? 'HEAD · 未修改版本' : '暂存区';
   const rightLabel = label ? '新版本' : selection?.commit ? selection.commit.slice(0, 8) : selection?.staged ? '暂存区' : '工作目录 · 当前内容';
+  if (reviewing && selection && diff) return <UnifiedDiff key={key} text={diff.patch || diff.content} path={selection.path} hidden={hidden}
+    notice={error || notice || (diff.truncated ? '仅展示部分内容' : '')} close={() => setUnified(false)} />;
   const editor = worktree !== undefined && selection && onSave && onDirty && matchingSource
     ? { file: selection.path, original: worktree, onSave, onDirty, saveRef, busy: Boolean(busy || loading || error), hidden: Boolean(hidden), dirty: Boolean(dirty) } : undefined;
   if (!selection) return <div className="empty-state" hidden={hidden}><FileCode2 size={38} strokeWidth={1.2} /><h3>选择文件，查看每一处变更</h3><p>从右侧 Git 变更或提交变更中打开文件。</p></div>;
@@ -295,6 +301,7 @@ export function DiffViewer({ diff, selection, loading, error, label, notice, onS
     <div className="document-toolbar"><FileCode2 size={15} /><span className="ellipsis diff-path" title={selection.path}>{selection.path}</span><span className="tag">{label ?? (selection.commit ? selection.commit.slice(0, 8) : selection.staged ? '暂存区' : selection.baseline ? 'HEAD 比较' : '工作区')}</span><span className="spacer" /><span className="addition">+{summary.additions}</span><span className="deletion">−{summary.removals}</span>
       <span className="diff-position muted" aria-live="polite">{active >= 0 ? `${active + 1} / ${summary.blocks.length}` : `${summary.blocks.length} 处差异`}</span>
       {dirty && <span className="muted" role="status">未保存</span>}
+      {!selection.targetLine && <button className="icon-button" title={dirty ? '保存后切换视图' : '统一差异'} disabled={dirty || !diff?.content || diff.binary} onClick={() => setUnified(true)}><Rows2 size={15} /></button>}
       {selection.staged && worktree !== undefined && !editor && onEditWorktree && <button className="text-button" disabled={busy || loading} onClick={onEditWorktree}>编辑工作区文件</button>}
       <button className="icon-button" title="上一处差异" aria-label="上一处差异" disabled={!summary.blocks.length || loading} onClick={() => navigate(-1)}><ArrowUp size={15} /></button>
       <button className="icon-button" title="下一处差异" aria-label="下一处差异" disabled={!summary.blocks.length || loading} onClick={() => navigate(1)}><ArrowDown size={15} /></button>

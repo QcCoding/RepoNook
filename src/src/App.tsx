@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import {
-  ArrowDownToLine, ArrowUpFromLine, Check,
-  ChevronRight, CircleCheck, CodeXml, Download, FileCode2, Files,
-  FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitFork, HardDrive, History as HistoryIcon,
+  ArrowDownToLine, ArrowUpFromLine,
+  CircleCheck, CodeXml, Download, FileCode2, Files,
+  FolderGit2, FolderOpen, GitBranch, PanelLeft, PanelRight, HardDrive, History as HistoryIcon,
   Folders, LoaderCircle, Moon, PanelBottom, Plus, Search,
   Settings2, Sun, Terminal, X,
 } from 'lucide-react';
@@ -16,7 +16,7 @@ import { defaultPreferences, readPreferences, savePreferences } from './lib/pref
 import { formatShortcut, matchesShortcut, ShortcutContext, type ShortcutAction } from './lib/shortcuts';
 import { Dialog } from './components/Dialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
-import { DiffViewer } from './components/DiffViewer';
+import { ConflictEditor, DocumentViewer, DiffViewer } from './components/EditorViews';
 import { History } from './components/History';
 import { CommitChanges } from './components/CommitChanges';
 import { Splitter } from './components/Splitter';
@@ -26,8 +26,11 @@ import { useGitActions } from './components/GitActions';
 import { WindowControls } from './components/WindowControls';
 import { RemoteManager } from './components/RemoteManager';
 import { Changes } from './components/Changes';
+import { CommitForm } from './components/CommitForm';
+import { ExitGuard } from './components/ExitGuard';
+import type { ProjectPreferences, HistoryFilters } from './types';
 import { Directory } from './components/Directory';
-import { DocumentViewer, type DocumentSelection } from './components/DocumentViewer';
+import type { DocumentSelection } from './components/DocumentViewer';
 import type { SaveFile } from './components/FileEditor';
 import { ConfirmationDialog } from './components/ConfirmationDialog';
 import { ErrorToastProvider, useErrorToast } from './components/ErrorToasts';
@@ -36,7 +39,6 @@ import type { BranchTreeEntry } from './components/BranchTree';
 import { RepositorySelector } from './components/RepositorySelector';
 import { RemoteBranches } from './components/RemoteBranches';
 import { WorkbenchPanel, type TerminalRequest } from './components/WorkbenchPanel';
-import { ConflictEditor } from './components/ConflictEditor';
 import { SettingsDialog, defaultGitSettings } from './components/SettingsDialog';
 import { ReflogDialog, WorktreeDialog } from './components/RepositoryManagement';
 import { TagList } from './components/TagList';
@@ -45,11 +47,18 @@ import type { Confirmation } from './components/ConfirmationDialog';
 import type { ActionResult, Commit, DirectoryEntry, FileDiff, FileSelection, FileStatus, HistoryPage, LogEntry, Preferences, RemoteBranch, Repository, PerformAction, SyncOperation } from './types';
 import type { BranchCheckout, CheckoutOutcome, CheckoutStrategy, LineHistoryEntry } from './types';
 
-type Modal = 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'worktrees' | 'reflog' | null;
-const menuNames = ['文件', '仓库', '视图', '帮助'] as const;
-type Menu = typeof menuNames[number];
-type Tab = 'history' | 'diff' | 'review' | 'document' | 'conflict';
-interface HistoryScope { revision: string | null; label: string; divergence: boolean; file?: { path: string; directory: boolean }; remote?: RemoteBranch }
+type Modal = 'manage' | 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'worktrees' | 'reflog' | null;
+import { MainMenu, type Menu } from './components/MainMenu';
+import { Welcome } from './components/Welcome';
+import { QuickPicker } from './components/QuickPicker';
+import { BranchTools } from './components/BranchTools';
+import { createTab, DiffTab, editorLabel, EditorTabs, type EditorTab } from './components/EditorTabs';
+import { useWorkspaceLayout } from './lib/workspace-layout';
+import { getVersion } from '@tauri-apps/api/app';
+import { isTauri } from '@tauri-apps/api/core';
+
+type Tab = 'history' | 'editor' | 'review' | 'conflict';
+interface HistoryScope { revision: string | null; label: string; divergence: boolean; file?: { path: string; directory: boolean }; remote?: RemoteBranch; filters?: HistoryFilters }
 const emptyHistory: HistoryPage = { commits: [], hasMore: false };
 const initialHistoryScope: HistoryScope = { revision: 'HEAD', label: 'HEAD', divergence: false };
 
@@ -59,7 +68,7 @@ function currentHistoryScope(repository: Repository): HistoryScope {
 
 async function historyPage(path: string, scope: HistoryScope, skip: number, query: string, fetchRemote = true) {
   if (!skip && scope.remote && fetchRemote) await api.fetchRemoteBranch(path, scope.remote.remote, scope.remote.name);
-  if (query) return api.searchHistory(path, { query, skip, revision: scope.revision, divergence: scope.divergence, file: scope.file });
+  if (query || scope.filters) return api.searchHistory(path, { query, skip, revision: scope.revision, divergence: scope.divergence, file: scope.file, filters: scope.filters });
   return scope.file ? api.fileHistory(path, scope.file.path, scope.file.directory, skip) : api.history(path, skip, scope.revision, scope.divergence);
 }
 
@@ -78,6 +87,8 @@ function Workbench() {
   const [repository, setRepository] = useState<Repository | null>(null);
   const repoRef = useRef<Repository | null>(null);
   const [gitVersion, setGitVersion] = useState('检测 Git…');
+  const [version, setVersion] = useState('');
+  useEffect(() => { if (isTauri()) void getVersion().then(setVersion).catch(() => {}); }, []);
   const [gitSettings, setGitSettings] = useState(defaultGitSettings);
   const [loading, setLoading] = useState(Boolean(startupPath.current));
   const [refreshing, setRefreshing] = useState(false);
@@ -93,10 +104,18 @@ function Workbench() {
   const busyRef = useRef(false);
   const [gitTask, setGitTask] = useState<{ id: string; output: string; cancelling: boolean } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [success, setSuccess] = useState('');
+  useEffect(() => {
+    if (!success) return;
+    const timer = window.setTimeout(() => setSuccess(''), 2700);
+    return () => window.clearTimeout(timer);
+  }, [success]);
   const logId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [picker, setPicker] = useState<'commands' | 'files' | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [backup, setBackup] = useState<{ path: string; files: string[] } | null>(null);
   const [pathInput, setPathInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [branchInput, setBranchInput] = useState('');
@@ -104,22 +123,13 @@ function Workbench() {
   const [tab, setTab] = useState<Tab>('history');
   const [rightTab, setRightTab] = useState<'commit' | 'changes' | 'directory'>('changes');
   const [commitTabOpen, setCommitTabOpen] = useState(false);
-  const [documentFile, setDocumentFile] = useState<DocumentSelection | null>(null);
-  const [documentDirty, setDocumentDirty] = useState(false);
-  const [diffDirty, setDiffDirty] = useState(false);
-  const documentSave = useRef<(() => void) | null>(null);
-  const diffSave = useRef<(() => void) | null>(null);
-  const [diffDraftRevision, setDiffDraftRevision] = useState(0);
+  const [tabs, setTabs] = useState<EditorTab[]>([]);
+  const [editorId, setEditorId] = useState('');
+  const editor = tabs.find(item => item.id === editorId);
+  const pending = tabs.filter(item => item.dirty);
+  const hasEdits = pending.length > 0;
   const [conflictFile, setConflictFile] = useState<string | null>(null);
   const [conflictDirty, setConflictDirty] = useState(false);
-  const [selection, setSelection] = useState<FileSelection | null>(null);
-  const [diff, setDiff] = useState<FileDiff | null>(null);
-  const diffIdentity = useRef('');
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffError, setDiffError] = useState('');
-  const [diffNotice, setDiffNotice] = useState('');
-  const latestDiff = useRef({ diff, dirty: diffDirty });
-  latestDiff.current = { diff, dirty: diffDirty };
   const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null);
   const [inspectedCommit, setInspectedCommit] = useState<Commit | null>(null);
   const [commitSearch, setCommitSearch] = useState({ repository: '', commit: '', query: '' });
@@ -142,7 +152,7 @@ function Workbench() {
   const [repoSearch, setRepoSearch] = useState('');
   const branchQuery = repoSearch.trim();
   const [remoteRevision, setRemoteRevision] = useState(0);
-  const [pushTarget, setPushTarget] = useState<{ path: string; name: string } | null>(null);
+  const [commitHistory, setCommitHistory] = useState<Record<string, string[]>>({});
   const [terminalRequest, setTerminalRequest] = useState<TerminalRequest | null>(null);
   const [outputRequest, setOutputRequest] = useState(0);
   const [terminalRuns, setTerminalRuns] = useState<Record<string, ReadonlySet<string>>>({});
@@ -156,10 +166,23 @@ function Workbench() {
   const stagedFiles = repository?.files.filter((file) => file.staged) ?? [];
   const conflicted = unmergedFiles.length > 0;
   const emptyCherryPick = repository?.operation === 'cherry-pick' && !repository.files.some((file) => !file.untracked);
-  const canSubmit = Boolean(repository && !repository.operation && !conflicted && (stagedFiles.length || workingFiles.length || amend));
-  const message = repository ? drafts[repository.path] ?? '' : '';
+  const project = preferences.projects[repository?.path ?? ''] ?? {};
+  const editorPath = gitSettings.projectEditors?.[repository?.path ?? ''] || gitSettings.editorPath;
+  const layout = useWorkspaceLayout(preferences, project);
+  const sortedRecent = useMemo(() => [...preferences.recent].sort((a, b) => Number(preferences.pinned.includes(b.path)) - Number(preferences.pinned.includes(a.path))), [preferences.recent, preferences.pinned]);
+  const patchProject = (patch: ProjectPreferences) => {
+    if (!repository) return;
+    const path = repository.path;
+    const { leftWidth, rightWidth, outputHeight } = patch;
+    setPreferences(prev => ({ ...prev, leftWidth: leftWidth ?? prev.leftWidth, rightWidth: rightWidth ?? prev.rightWidth, outputHeight: outputHeight ?? prev.outputHeight,
+      projects: { ...prev.projects, [path]: { ...prev.projects[path], ...patch } } }));
+  };
+  const canSubmit = Boolean(repository && !repository.operation && !conflicted && (stagedFiles.length || (!project.stagedOnly && workingFiles.length) || amend));
+  const draftKey = repository ? amend ? repository.path + '\0' + repository.head : repository.path : '';
+  const message = drafts[draftKey] ?? (amend ? repository?.headMessage ?? '' : '');
   const locked = Boolean(busy) || loading || Boolean(repository && terminalRuns[repository.path]);
-  const pushRemote = repository?.remotes.find((item) => pushTarget?.path === repository.path && item.name === pushTarget.name)?.name ?? repository?.remotes[0]?.name ?? '';
+  const upstreamRemote = localBranches.find(b => b.current)?.upstreamRemote;
+  const pushRemote = [project.remote, upstreamRemote].find(name => name && repository?.remotes.some(r => r.name === name)) ?? repository?.remotes[0]?.name ?? '';
 
   const patchPreferences = (patch: Partial<Preferences>) => setPreferences((previous) => ({ ...previous, ...patch }));
   const addLog = useCallback((label: string, body = '', failed = false) => {
@@ -167,12 +190,14 @@ function Workbench() {
     setLogs((previous) => [...previous.slice(-199), { id: ++logId.current, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), label, body: text, error: failed }]);
   }, []);
   const showOutput = useCallback(() => {
-    setPreferences(previous => ({ ...previous, showOutput: true }));
+    const path = repoRef.current?.path;
+    setPreferences(prev => ({ ...prev, showOutput: true, projects: path ? { ...prev.projects, [path]: { ...prev.projects[path], hideBottom: false } } : prev.projects }));
     setOutputRequest(value => value + 1);
   }, []);
-  const report = useCallback((value: unknown, label?: string) => {
+  const report = useCallback((value: unknown, label?: string, retry?: () => void) => {
     const issue = asError(value);
-    notifyError(issue, showOutput);
+    setSuccess('');
+    notifyError(issue, showOutput, retry);
     addLog(label ? `失败 · ${label}` : issue.message, [label ? issue.message : '', issue.details].filter(Boolean).join('\n'), true);
     showOutput();
   }, [addLog, notifyError, showOutput]);
@@ -200,7 +225,7 @@ function Workbench() {
     });
   }, [changeHistoryScope]);
 
-  const refresh = useCallback(async (reason: 'manual' | 'focus' | 'open' | 'restore' | 'operation', path?: string) => {
+  const refresh = useCallback(async (reason: 'manual' | 'focus' | 'open' | 'restore' | 'operation' | 'failed', path?: string) => {
     const quiet = reason === 'focus';
     const opening = reason === 'open' || reason === 'restore';
     const target = path ?? repoRef.current?.path;
@@ -246,26 +271,34 @@ function Workbench() {
         !next.branches.some((branch) => `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === revision);
       repoRef.current = next;
       setRepository(previous => retainEqual(previous, next));
-      if (quiet) setLocalRevision(value => value + 1);
+      if (quiet || reason === 'manual' || reason === 'operation') setLocalRevision(value => value + 1);
+      if (reason === 'manual' || reason === 'operation') setChangesRevision(value => value + 1);
       if (reason === 'manual' || opening) setManualRevision((value) => value + 1);
       if (!quiet) {
         setDirectoryRevision((value) => value + 1);
       }
       if (reason === 'manual') setRemoteRevision((value) => value + 1);
-      setPushTarget((previous) => previous?.path === next.path && next.remotes.some((item) => item.name === previous.name) ? previous : null);
+      if (previous?.head !== next.head || previous?.branch !== next.branch) setAmend(false);
       if (switched) {
         setConfirmation(null); setModal(null);
-        setSelection(null); setDiff(null); setTab('history'); setAmend(false); setPushTarget(null); setDocumentFile(null);
-        setDocumentDirty(false); setDiffDirty(false);
+        setTabs([]); setEditorId(''); setTab('history'); setAmend(false);
+
         setCommitTabOpen(false); setInspectedCommit(null); setRightTab((previous) => previous === 'commit' ? 'changes' : previous);
         setRepoSearch(''); setCheckoutPrompt(null);
         setConflictFile(null); setConflictDirty(false); setReview(null);
+      }
+      if (!next.detached && (switched || previous?.branch !== next.branch)) {
+        setPreferences(prev => {
+          const project = prev.projects[next.path] ?? {};
+          const recentBranches = [next.branch, ...(project.recentBranches ?? []).filter(name => name !== next.branch)].slice(0, 10);
+          return { ...prev, projects: { ...prev.projects, [next.path]: { ...project, recentBranches } } };
+        });
       }
       if (opening || switched || followsCheckout || missingBranch || (divergence && !next.upstream)) {
         selectCurrentHistory(next, quiet && !switched);
       }
       if (opening) {
-        setPushTarget(null);
+
         setPreferences((previous) => ({ ...previous, lastRepositoryPath: next.path,
           recent: reason === 'open' ? [{ path: next.path, name: next.name, openedAt: new Date().toISOString() }, ...previous.recent.filter((item) => item.path !== next.path)].slice(0, 20) : previous.recent }));
         addLog('打开仓库', next.path);
@@ -282,16 +315,26 @@ function Workbench() {
 
   const perform = useCallback<PerformAction>(async (label, operation, { after, refreshRepository = true } = {}) => {
     if (busyRef.current || (repoRef.current && terminalRunsRef.current[repoRef.current.path])) return;
-    busyRef.current = true; setBusy(label);
+    busyRef.current = true; setBusy(label); setSuccess('');
     addLog(`开始 · ${label}`);
     const currentPath = repoRef.current?.path;
+    let succeeded = false;
     try {
       const result = await operation();
+      succeeded = true;
       addLog(`成功 · ${label}`, [result.message === label ? '' : result.message, result.stdout, result.stderr].filter(Boolean).join('\n'));
       await after?.();
-    } catch (value) { report(value, label); }
+      setSuccess(result.message || label);
+    } catch (value) {
+      const retry = label === '获取远程更新' ? () => {
+        if (repoRef.current?.path === currentPath && !document.querySelector('[role="dialog"]')) {
+          void perform(label, operation, { after, refreshRepository });
+        }
+      } : undefined;
+      report(value, label, retry);
+    }
     finally {
-      if (refreshRepository && currentPath && currentPath === repoRef.current?.path) await refresh('operation', currentPath);
+      if (refreshRepository && currentPath && currentPath === repoRef.current?.path) await refresh(succeeded ? 'operation' : 'failed', currentPath);
       busyRef.current = false; setBusy('');
     }
   }, [addLog, refresh, report]);
@@ -300,8 +343,7 @@ function Workbench() {
     const id = crypto.randomUUID();
     let output = '';
     setGitTask({ id, output, cancelling: false });
-    patchPreferences({ showOutput: true });
-    setOutputRequest((value) => value + 1);
+    showOutput();
     try {
       return await operation({ id, onOutput: (text) => {
         output = (output + text).slice(-32768);
@@ -332,25 +374,29 @@ function Workbench() {
     setConfirmation({ title: '放弃未保存的冲突结果', description: `${conflictFile} 的编辑还未保存。`, confirmAction: '放弃',
       onConfirm: () => { setConfirmation(null); action(); } });
   };
-  const discardFileDraft = (view: 'document' | 'diff' | 'all', action: () => void) => {
-    const documentPending = view !== 'diff' && documentDirty;
-    const diffPending = view !== 'document' && diffDirty;
-    if (!documentPending && !diffPending) { action(); return; }
-    setConfirmation({ title: '放弃未保存的编辑', description: [documentPending && documentFile?.path, diffPending && selection?.path].filter(Boolean).join('\n'),
-      confirmAction: '放弃', onConfirm: () => {
-        setConfirmation(null);
-        if (view === 'document') setDocumentDirty(false);
-        if (view === 'diff') setDiffDirty(false);
-        action();
-      } });
+  const confirmDiscard = (items: EditorTab[], action: () => void) => {
+    const dirty = items.filter(item => item.dirty);
+    if (!dirty.length) { action(); return; }
+    setConfirmation({ title: '放弃未保存的编辑', description: dirty.map(editorLabel).join('\n'),
+      confirmAction: '放弃', onConfirm: () => { setConfirmation(null); action(); } });
   };
+  const selectTab = (item: EditorTab) => { setEditorId(item.id); setTab('editor'); };
+  const closeTabs = (items: EditorTab[]) => confirmDiscard(items, () => {
+    const next = tabs.filter(t => !items.includes(t));
+    setTabs(next);
+    if (editor && items.includes(editor)) {
+      const neighbor = next[Math.min(tabs.indexOf(editor), next.length - 1)];
+      setEditorId(neighbor?.id ?? '');
+      if (!neighbor && tab === 'editor') setTab('history');
+    }
+  });
   const openRepository = async (path?: string) => {
     if (busyRef.current) return;
     try {
       const selected = path ?? await api.chooseDirectory('打开 Git 仓库');
       if (selected) {
-        if ((conflictDirty || documentDirty || diffDirty) && selected !== repository?.path) {
-          discardFileDraft('all', () => discardConflictDraft(() => { void refresh('open', selected); }));
+        if ((conflictDirty || hasEdits) && selected !== repository?.path) {
+          confirmDiscard(pending, () => discardConflictDraft(() => { void refresh('open', selected); }));
         }
         else await refresh('open', selected);
       }
@@ -359,11 +405,20 @@ function Workbench() {
   const submit = () => {
     if (!repository || !message.trim() || !canSubmit) return;
     const path = repository.path;
-    const all = !stagedFiles.length && workingFiles.length > 0;
+    const all = !project.stagedOnly && !stagedFiles.length && workingFiles.length > 0;
+    const scope = all ? workingFiles : stagedFiles;
+    const dirty = pending.filter(item => scope.some(row => row.path === item.file.path));
+    if (dirty.length) {
+      report({ message: '提交范围内有未保存的编辑，请先保存并复核暂存区', details: dirty.map(editorLabel).join('\n') });
+      selectTab(dirty[0]);
+      return;
+    }
     const paths = all ? changedPaths(workingFiles) : null;
     const label = amend ? '修改最近一次提交' : all ? '提交全部更改' : '提交暂存更改';
     performGitTask(label, task => api.commit(path, message, amend, paths, task), () => {
-      setDrafts(previous => ({ ...previous, [path]: '' })); setAmend(false);
+      setCommitHistory(prev => ({ ...prev, [path]: [message, ...(prev[path] ?? []).filter(m => m !== message)].slice(0, 10) }));
+      setDrafts(prev => { const copy = { ...prev }; delete copy[draftKey]; return copy; });
+      setAmend(false);
     });
   };
   const refreshRemotes = useCallback(() => setRemoteRevision((value) => value + 1), []);
@@ -375,34 +430,28 @@ function Workbench() {
       ? api.sync(repository.path, operation, remote, task, branch)
       : api.sync(repository.path, operation, remote, task), refreshRemotes);
   };
-  const openFile = (file: FileSelection) => discardFileDraft('diff', () => {
-    if (diffDirty) setDiffDraftRevision((current) => current + 1);
-    setSelection(file); setTab('diff');
-  });
-  const openDocument = (file: DocumentSelection) => discardFileDraft('document', () => { setDocumentFile(file); setTab('document'); });
-  const openLineHistory = (entry: LineHistoryEntry) => discardFileDraft('diff', () => {
+  const openEditor = (item: EditorTab) => {
+    const previous = tabs.find(t => t.id === item.id);
+    if (previous?.dirty && (editorId !== item.id || tab !== 'editor')) { selectTab(previous); return; }
+    confirmDiscard(previous ? [previous] : [], () => {
+      setTabs(prev => previous ? prev.map(t => t.id === item.id ? { ...item, pinned: t.pinned } : t) : [...prev, item]);
+      selectTab(item);
+    });
+  };
+  const openFile = (file: FileSelection) => openEditor(createTab({ kind: 'diff', file }));
+  const openDocument = (file: DocumentSelection) => openEditor(createTab({ kind: 'document', file }));
+  const openLineHistory = (entry: LineHistoryEntry) => {
     if (!repository) return;
-    if (diffDirty) setDiffDraftRevision(value => value + 1);
     showCommit(entry.commit, [entry.commit.hash]);
     setCommitSearch({ repository: repository.path, commit: entry.commit.hash, query: '' });
-    setSelection({ path: entry.path, commit: entry.commit.hash, staged: false, originalPath: entry.originalPath ?? undefined, targetLine: entry.line, targetSide: entry.side });
-    setTab('diff');
-  });
-  const saveFile = (view: 'document' | 'diff'): SaveFile => (file, expected, content, onSaved) => {
+    openFile({ path: entry.path, commit: entry.commit.hash, staged: false, originalPath: entry.originalPath ?? undefined, targetLine: entry.line, targetSide: entry.side });
+  };
+  const saveFile: SaveFile = (file, expected, content, onSaved) => {
     if (!repository) return;
     void perform('保存工作区文件', () => api.saveFile(repository.path, file, expected, content), { after: () => {
       onSaved();
-      if (view === 'diff' && documentFile?.path === file && !documentDirty) {
-        setDocumentFile((current) => current?.path === file ? { ...current } : current);
-      }
-      if (view === 'diff' || !diffDirty) {
-        setSelection((current) => current?.path === file && !current.commit ? { ...current } : current);
-      }
     } });
   };
-  const editDocument = useCallback(() => {
-    if (repoRef.current && documentFile) void api.openExternalEditor(repoRef.current.path, documentFile.path).catch(report);
-  }, [documentFile, report]);
   const openConflict = (file: string) => {
     if (file === conflictFile) { setTab('conflict'); return; }
     discardConflictDraft(() => { setConflictDirty(false); setConflictFile(file); setTab('conflict'); });
@@ -424,7 +473,10 @@ function Workbench() {
       const preview = await api.previewDiscard(repo.path, files.map((file) => file.path));
       if (repoRef.current?.path === repo.path) {
         setConfirmation({ title: '撤销所选更改',
-          description: `将撤销 ${preview.length} 个文件的未暂存更改。已跟踪文件恢复到暂存区版本，已暂存内容保留；未跟踪文件将从磁盘删除。被丢弃的内容无法通过 RepoNook 恢复。`,
+          description: `将撤销 ${preview.length} 个文件的未暂存更改。已跟踪文件恢复到暂存区版本，已暂存内容保留；未跟踪文件将从磁盘删除。直接撤销无法恢复。快照仅限本次会话、总计 16 MiB 内的普通文件。`,
+          backup: () => void perform('保留快照并撤销', () => api.backupDiscard(repo.path, preview), { after: () => {
+            setBackup({ path: repo.path, files: preview.map(file => file.path) }); setConfirmation(null);
+          } }),
           details: preview.map((file) => `${file.path}${file.untracked ? '（删除未跟踪文件）' : ''}`), confirmAction: '撤销',
           onConfirm: () => { void perform('撤销所选更改', () => api.discard(repo.path, preview), { after: () => setConfirmation(null) }); },
         });
@@ -432,16 +484,14 @@ function Workbench() {
       return { message: '已检查待撤销文件，请确认', stdout: '', stderr: '' };
     }, { refreshRepository: false });
   };
-  const applyDiffHunk = (hunk: number, discard: boolean) => {
-    if (!repository || !selection || !diff || diffLoading || diffError || diffDirty || locked || selection.staged || selection.commit || selection.baseline || selection.originalPath) return;
+  const applyDiffHunk = (selection: FileSelection, diff: FileDiff, hunk: number, discard: boolean) => {
+    if (!repository || locked || selection.staged || selection.commit || selection.baseline || selection.originalPath) return;
     const selected = selection;
     const repo = repository;
     const expected = diff.content;
     const apply = () => {
       void perform(discard ? '撤销变更块' : '暂存变更块', () => api.applyDiffHunk(repo.path, selected.path, expected, hunk, discard ? 'discard' : 'stage'), { after: () => {
         if (discard) setConfirmation(null);
-        setSelection((current) => current === selected ? { ...selected } : current);
-        if (discard && documentFile?.path === selected.path && !documentDirty) setDocumentFile({ ...documentFile });
       } });
     };
     if (!discard) { apply(); return; }
@@ -676,25 +726,6 @@ function Workbench() {
       .catch((reason: unknown) => { if (active) report(reason); });
     return () => { active = false; unlisten?.(); };
   }, [refresh, report]);
-  const liveDiffRevision = selection?.commit ? 0 : changesRevision;
-  useEffect(() => {
-    if (!repository || !selection) return;
-    let active = true;
-    const identity = JSON.stringify([repository.path, selection]);
-    const sameFile = diffIdentity.current === identity;
-    if (!sameFile) { setDiff(null); setDiffError(''); setDiffNotice(''); diffIdentity.current = identity; }
-    if (!sameFile || !latestDiff.current.diff) setDiffLoading(true);
-    void api.diff(repository.path, selection).then((value) => {
-      if (!active) return;
-      setDiffError(''); setDiffNotice('');
-      if (sameFile && latestDiff.current.dirty) {
-        if (retainEqual(latestDiff.current.diff, value) !== latestDiff.current.diff) setDiffNotice('文件已在外部变化，已保留未保存的编辑。重新打开文件可读取最新内容。');
-        return;
-      }
-      setDiff(previous => retainEqual(previous, value));
-    }).catch((value: unknown) => { if (active) setDiffError(asError(value).message); }).finally(() => { if (active) setDiffLoading(false); });
-    return () => { active = false; };
-  }, [repository?.path, selection, liveDiffRevision]);
   const terminalBusy = useCallback((path: string, id: string, running: boolean) => {
     const previous = terminalRunsRef.current;
     if (Boolean(previous[path]?.has(id)) === running) return;
@@ -707,7 +738,7 @@ function Workbench() {
   }, []);
   const requestTerminal = (newSession: boolean) => {
     if (!repository || !desktop || loading) return;
-    if (preferences.outputHeight < 240) patchPreferences({ outputHeight: 240 });
+    patchProject({ hideBottom: false, outputHeight: Math.max(240, project.outputHeight ?? preferences.outputHeight) });
     setTerminalRequest({ repository, newSession });
   };
   const openTerminal = () => requestTerminal(false);
@@ -718,9 +749,8 @@ function Workbench() {
       addLog('已复制仓库路径', repository.path);
     } catch (value) { report(value, '复制仓库路径'); }
   };
-  const currentSave = tab === 'document' ? documentSave : tab === 'diff' ? diffSave : null;
-  const canSaveCurrentFile = !locked && (tab === 'document' && documentDirty || tab === 'diff' && diffDirty && !diffLoading && !diffError);
-  const saveCurrentFile = () => { if (canSaveCurrentFile) currentSave?.current?.(); };
+  const canSaveCurrentFile = !locked && tab === 'editor' && !!editor?.dirty;
+  const saveCurrentFile = () => { if (canSaveCurrentFile) editor?.save.current?.(); };
   useEffect(() => {
     const closeMenu = () => setMenu(null);
     document.addEventListener('click', closeMenu);
@@ -734,12 +764,14 @@ function Workbench() {
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setMenu(null);
-      if (modal || confirmation || checkoutPrompt || actions.hasPrompt) return;
+      if (document.querySelector('[role="dialog"]') || modal || confirmation || checkoutPrompt || actions.hasPrompt) return;
       const shortcuts = preferences.shortcuts;
       const inTerminal = event.target instanceof Element && event.target.closest('.terminal-pane');
       const action = matchesShortcut(event, shortcuts.openTerminal) ? openTerminal
         : matchesShortcut(event, shortcuts.refresh) ? () => { if (!locked) void refresh('manual'); }
         : inTerminal ? null
+        : matchesShortcut(event, shortcuts.quickOpen) ? () => { if (repository && !locked) setPicker('files'); }
+        : matchesShortcut(event, shortcuts.commandPalette) ? () => setPicker('commands')
         : matchesShortcut(event, shortcuts.openRepository) ? () => { if (!locked && desktop) void openRepository(); }
         : matchesShortcut(event, shortcuts.submit) ? () => { if (!locked) submit(); }
         : null;
@@ -754,7 +786,7 @@ function Workbench() {
   });
 
   const menuAction = (label: string, action: () => void, disabled = false, shortcut?: ShortcutAction) => (
-    <button key={label} disabled={disabled} onClick={() => { setMenu(null); action(); }}>
+    <button key={label} disabled={disabled} title={disabled ? locked ? '当前任务尚未结束' : !repository ? '请先打开仓库' : '当前状态不可用' : undefined} onClick={() => { setMenu(null); action(); }}>
       <span>{label}</span>{shortcut && <kbd>{formatShortcut(preferences.shortcuts[shortcut])}</kbd>}
     </button>
   );
@@ -770,16 +802,25 @@ function Workbench() {
     </>,
     仓库: <>
       {menuAction('刷新仓库', () => { void refresh('manual'); }, !repository || locked, 'refresh')}
+      {menuAction('恢复上次撤销快照', () => {
+        if (backup && repository?.path === backup.path) setConfirmation({
+          title: '恢复上次撤销快照', description: '将文件恢复到撤销前的状态。暂存区保持不变。', details: backup.files, confirmAction: '恢复',
+          onConfirm: () => void perform('恢复撤销前的文件', () => api.recover(backup.path), { after: () => { setBackup(null); setConfirmation(null); } }),
+        });
+      }, !backup || repository?.path !== backup.path || locked || hasEdits || conflictDirty)}
       {menuAction('复制仓库路径', copyRepositoryPath, !repository || loading)}
       {menuAction('在文件管理器中显示', () => { if (repository) void api.reveal(repository.path).catch(report); }, !repository || !desktop)}
       <hr />
       {menuAction('新建并切换分支', () => { setBranchInput(''); setModal('branch'); }, !repository?.hasHead || locked)}
       {menuAction('Reflog 恢复', () => setModal('reflog'), !repository || locked)}
+      {menuAction('分支与历史管理', () => setModal('manage'), !repository?.hasHead || locked)}
       {menuAction('工作树管理', () => setModal('worktrees'), !repository || locked)}
       {menuAction('本地标签', () => setModal('tags'), !repository || locked)}
       {menuAction('远程库与凭据', () => setModal('remotes'), !repository || locked)}
     </>,
     视图: <>
+      {menuAction('命令面板', () => setPicker('commands'), false, 'commandPalette')}
+      {menuAction('快速打开文件', () => setPicker('files'), !repository || locked, 'quickOpen')}
       {menuAction(repository?.detached ? '查看当前 HEAD 历史' : '查看当前分支历史', () => {
         if (repository) { selectCurrentHistory(repository); setRepoSearch(''); setTab('history'); }
       }, !repository || locked)}
@@ -787,7 +828,7 @@ function Workbench() {
       {menuAction('打开命令行', openTerminal, !repository || !desktop || loading, 'openTerminal')}
       {menuAction(preferences.showOutput ? '关闭输出标签' : '显示输出标签', () => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput())}
       <hr />
-      {menuAction('恢复默认布局', () => patchPreferences({ leftWidth: defaultPreferences.leftWidth, rightWidth: defaultPreferences.rightWidth, outputHeight: defaultPreferences.outputHeight, showOutput: true }))}
+      {menuAction('恢复默认布局', () => { patchProject({ leftWidth: defaultPreferences.leftWidth, rightWidth: defaultPreferences.rightWidth, outputHeight: defaultPreferences.outputHeight, hideLeft: false, hideRight: false, hideBottom: false }); patchPreferences({ showOutput: true }); })}
     </>,
     帮助: <>
       {menuAction('自定义快捷键', () => setModal('shortcuts'))}
@@ -801,7 +842,7 @@ function Workbench() {
     if (locked) return;
     if (modal === 'init' || modal === 'clone') {
       const target = pathInput.trim();
-      discardFileDraft('all', () => discardConflictDraft(() => {
+      confirmDiscard(pending, () => discardConflictDraft(() => {
         const openTarget = async () => { setModal(null); await refresh('open', target); };
         if (modal === 'clone') performGitTask('克隆仓库', (task) => api.clone(urlInput.trim(), target, task), openTarget);
         else void perform('初始化仓库', () => api.init(target), { after: openTarget });
@@ -811,16 +852,21 @@ function Workbench() {
     }
   };
 
-  return <LocalUpdateContext.Provider value={localRevision}><ShortcutContext.Provider value={preferences.shortcuts}><div className="app-shell" style={{ '--left-width': `${preferences.leftWidth}px`, '--right-width': `${preferences.rightWidth}px`, '--output-height': `${preferences.outputHeight}px` } as CSSProperties}>
-    <header className="menubar"><div className="app-brand" title="RepoNook Git 工作台"><img src={logo} width={21} height={21} alt="" /><strong>RepoNook</strong></div><nav aria-label="主菜单">{menuNames.map((name) => <div className="menu-container" key={name} onClick={(event) => event.stopPropagation()}><button className={`menu-trigger ${menu === name ? 'active' : ''}`} onClick={() => setMenu(menu === name ? null : name)} aria-expanded={menu === name}>{name}</button>{menu === name && <div className="menu-popup">{menuContent[name]}</div>}</div>)}</nav><div className="window-drag-area" data-tauri-drag-region /><button className="icon-button" onClick={() => patchPreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })} title="切换主题" aria-label="切换主题">{preferences.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}</button><WindowControls /></header>
-    <div className="main-toolbar"><RepositorySelector repository={repository} recent={preferences.recent} disabled={locked || !desktop} onOpen={(path) => { void openRepository(path); }} onRemove={removeRecent} /><div className="toolbar-divider" /><ToolButton label="获取" onClick={() => synchronize('fetch')} disabled={!repository?.remotes.length || locked}><Download size={15} /></ToolButton><ToolButton label="拉取" onClick={() => synchronize('pull')} disabled={!repository?.remotes.length || locked}><ArrowDownToLine size={15} /></ToolButton><ToolButton label="推送" onClick={() => synchronize('push')} disabled={!repository?.remotes.length || !repository.hasHead || repository.detached || locked}><ArrowUpFromLine size={15} /></ToolButton>
+  return <LocalUpdateContext.Provider value={localRevision}><ShortcutContext.Provider value={preferences.shortcuts}><div className="app-shell" style={{ '--left-width': `${layout.leftWidth}px`, '--right-width': `${layout.rightWidth}px`, '--output-height': `${layout.outputHeight}px` } as CSSProperties}>
+    <header className="menubar"><div className="app-brand" title="RepoNook Git 工作台"><img src={logo} width={21} height={21} alt="" /><strong>RepoNook</strong></div><MainMenu active={menu} select={setMenu} content={menuContent} /><div className="window-drag-area" data-tauri-drag-region /><button className="icon-button" onClick={() => patchPreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })} title="切换主题" aria-label="切换主题">{preferences.theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}</button><WindowControls /></header>
+    <div className="main-toolbar"><RepositorySelector repository={repository} recent={sortedRecent} pinned={preferences.pinned} onPin={path => patchPreferences({ pinned: preferences.pinned.includes(path) ? preferences.pinned.filter(p => p !== path) : [path, ...preferences.pinned] })} disabled={locked || !desktop} onOpen={(path) => { void openRepository(path); }} onRemove={removeRecent} /><div className="toolbar-divider" /><ToolButton label="获取" onClick={() => synchronize('fetch')} disabled={!repository?.remotes.length || locked}><Download size={15} /></ToolButton><ToolButton label="拉取" onClick={() => synchronize('pull')} disabled={!repository?.remotes.length || locked}><ArrowDownToLine size={15} />{!!repository?.behind && <b aria-hidden="true">{repository.behind}</b>}</ToolButton><ToolButton label="推送" onClick={() => synchronize('push')} disabled={!repository?.remotes.length || !repository.hasHead || repository.detached || locked}><ArrowUpFromLine size={15} />{!!repository?.ahead && <b aria-hidden="true">{repository.ahead}</b>}</ToolButton>
       <span className="spacer" />
       <select className="push-target" aria-label="推送目标" title={repository?.remotes.find((item) => item.name === pushRemote)?.pushUrl ?? '选择推送目标'} value={pushRemote} disabled={!repository?.remotes.length || locked}
-        onChange={(event) => { if (repository) setPushTarget({ path: repository.path, name: event.target.value }); }}>
-        {!repository?.remotes.length && <option value="">无推送目标</option>}{repository?.remotes.map((item, index) => <option value={item.name} key={item.name}>{item.name}{index === 0 ? '（默认）' : ''}</option>)}
-      </select><button className="icon-button" title="远程库与凭据" aria-label="远程库与凭据" disabled={!repository || locked} onClick={() => setModal('remotes')}><Settings2 size={15} /></button></div>
+        onChange={event => patchProject({ remote: event.target.value })}>
+        {!repository?.remotes.length && <option value="">无推送目标</option>}{repository?.remotes.map((item) => <option value={item.name} key={item.name}>{item.name}{item.name === pushRemote ? '（默认）' : ''}</option>)}
+      </select><button className="icon-button" title="远程库与凭据" aria-label="远程库与凭据" disabled={!repository || locked} onClick={() => setModal('remotes')}><Settings2 size={15} /></button>
+      {repository && <><div className="toolbar-divider" />
+        <button title="切换分支面板" className="icon-button" aria-pressed={!project.hideLeft} onClick={() => patchProject({ hideLeft: !project.hideLeft })}><PanelLeft size={16}/></button>
+        <button title="切换底部面板" className="icon-button" aria-pressed={!project.hideBottom} onClick={() => { patchProject({ hideBottom: !project.hideBottom }); if (project.hideBottom && !preferences.showOutput) showOutput(); }}><PanelBottom size={16}/></button>
+        <button title="切换变更面板" className="icon-button" aria-pressed={!project.hideRight} onClick={() => patchProject({ hideRight: !project.hideRight })}><PanelRight size={16}/></button>
+      </>}</div>
     {!desktop && <div className="preview-banner"><CodeXml size={14} /><span>界面预览 · 运行 <code>npm run tauri dev</code> 后可操作真实 Git 仓库</span></div>}
-    <div className="workbench">
+    <div className={`workbench${!repository ? ' welcome-mode' : ''}${project.hideLeft ? ' no-left' : ''}${project.hideRight ? ' no-right' : ''}`}>
       <aside className="explorer"><div className="panel-heading"><span>资源管理器</span></div>
         <div className="explorer-search"><Search size={13} /><input placeholder="筛选分支" aria-label="筛选分支" value={repoSearch} onChange={(event) => setRepoSearch(event.target.value)} /></div>
         <div className="explorer-scroll"><CollapsibleSection title="本地分支" count={localBranches.length} collapsed={!branchQuery && Boolean(preferences.collapsedSections.local)} onToggle={() => toggleSection('local')} toggleDisabled={Boolean(branchQuery)} actions={<button className="icon-button" title="新建分支" aria-label="新建分支" onClick={() => { setBranchInput(''); setModal('branch'); }} disabled={!repository?.hasHead || locked}><Plus size={13} /></button>}>
@@ -836,33 +882,43 @@ function Workbench() {
             onContext={actions.branchContext} onCheckout={checkout} revision={remoteRevision} locked={locked} />
         </div><div className="explorer-footer"><HardDrive size={13} /><span className="ellipsis" title={repository?.path}>{repository?.path ?? '本地 Git 工作区'}</span></div>
       </aside>
-      <Splitter label="调整仓库面板宽度" value={preferences.leftWidth} min={180} max={360} onChange={(leftWidth) => patchPreferences({ leftWidth })} />
+      {repository && !project.hideLeft && <Splitter label="调整仓库面板宽度" value={layout.leftWidth} min={180} max={layout.maxLeft} onChange={leftWidth => patchProject({ leftWidth })} />}
       <main className="center-column"><div className="editor-area">
         <div className="document-tabs" role="tablist" aria-label="文档标签">
           <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}><HistoryIcon size={14} /><span>{repository ? '提交历史' : '欢迎'}</span></button>
-          {selection && <div className={`document-tab ${tab === 'diff' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'diff'} onClick={() => setTab('diff')} title={selection.path}><FileCode2 size={14} /><span className="ellipsis">{fileName(selection.path)}{diffDirty && ' •'}</span></button><button className="tab-close" aria-label="关闭差异标签" title="关闭" disabled={locked} onClick={() => discardFileDraft('diff', () => { setSelection(null); setDiff(null); if (tab === 'diff') setTab('history'); })}><X size={12} /></button></div>}
+          <EditorTabs tabs={tabs} selected={tab === 'editor' ? editorId : undefined} locked={locked} select={selectTab} update={setTabs} close={closeTabs} />
           {review?.path === repository?.path && review && <div className={`document-tab ${tab === 'review' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')} title={review.title}><FileCode2 size={14} /><span className="ellipsis">{review.title}</span></button><button className="tab-close" aria-label="关闭比较或储藏标签" title="关闭" onClick={() => { setReview(null); if (tab === 'review') setTab('history'); }}><X size={12} /></button></div>}
-          {documentFile && <div className={`document-tab ${tab === 'document' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'document'} onClick={() => setTab('document')} title={documentFile.path}><FileCode2 size={14} /><span className="ellipsis">{documentFile.mode === 'blame' ? '批注 · ' : ''}{fileName(documentFile.path)}{documentDirty && ' •'}</span></button><button className="tab-close" aria-label="关闭文件内容或批注标签" title="关闭" disabled={locked} onClick={() => discardFileDraft('document', () => { setDocumentFile(null); if (tab === 'document') setTab('history'); })}><X size={12} /></button></div>}
+
           {conflictFile && <div className={`document-tab ${tab === 'conflict' ? 'active' : ''}`}><button role="tab" aria-selected={tab === 'conflict'} onClick={() => setTab('conflict')} title={conflictFile}><FileCode2 size={14} /><span className="ellipsis">冲突 · {fileName(conflictFile)}{conflictDirty && ' •'}</span></button><button className="tab-close" aria-label="关闭冲突编辑" onClick={() => discardConflictDraft(closeConflict)} disabled={locked}><X size={12} /></button></div>}
         </div>
-        {loading ? <div className="empty-state"><LoaderCircle size={30} className="spin" /><h3>正在打开仓库…</h3></div> : !repository ? <div className="welcome"><div className="welcome-topline"><img src={logo} width={18} height={18} alt="" /><span>RepoNook WORKBENCH</span><span className="version-pill">v0.1.0</span></div><h1>从一个仓库开始<span>让每次变更清晰可见。</span></h1><p className="welcome-description">在熟悉的工作台中管理代码、审查差异、追踪历史。</p><div className="welcome-actions"><button className="welcome-primary" disabled={!desktop || locked} onClick={() => { void openRepository(); }}><FolderOpen size={21} /><span><strong>打开本地仓库</strong><small>继续你的工作</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setUrlInput(''); setModal('clone'); }}><Download size={21} /><span><strong>克隆远程仓库</strong><small>从一个远程地址开始</small></span><ChevronRight size={16} /></button><button disabled={!desktop || locked} onClick={() => { setPathInput(''); setModal('init'); }}><Plus size={21} /><span><strong>创建 Git 仓库</strong><small>记录项目的第一次提交</small></span><ChevronRight size={16} /></button></div><div className="welcome-bottom"><div><h3><Files size={15} />一个完整的工作流</h3><p className="welcome-flow">查看变更 <ChevronRight size={11} /> 审查差异 <ChevronRight size={11} /> 暂存提交</p><p className="muted">系统 Git · 原生桌面 · 你的现有配置</p><div className="welcome-decoration"><GitCommitHorizontal size={17} /><span /><GitCommitHorizontal size={17} /><span /><GitFork size={17} /></div></div></div></div>
-          : tab === 'document' || tab === 'conflict' || tab === 'diff' ? null
+        {loading ? <div className="empty-state"><LoaderCircle size={30} className="spin" /><h3>正在打开仓库…</h3></div> : !repository ? <Welcome version={version} recent={sortedRecent} disabled={!desktop || locked} onOpen={openRepository}
+            onClone={() => { setPathInput(''); setUrlInput(''); setModal('clone'); }} onInit={() => { setPathInput(''); setModal('init'); }} />
+          : tab === 'editor' || tab === 'conflict' ? null
           : tab === 'review' && review?.path === repository.path ? <DiffViewer diff={review.diff} selection={{ path: review.title, staged: false }} loading={false} error="" label="提交 / 储藏" repositoryPath={repository.path} onLineHistory={openLineHistory} />
-          : <History outgoingHashes={outgoingHashes} repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={!historyScope.file || historyScope.file.directory} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
-        {repository && (selection || tab === 'diff') && <DiffViewer diff={diff} selection={selection} loading={diffLoading} error={diffError} notice={diffNotice} onStageHunk={(hunk) => applyDiffHunk(hunk, false)} onDiscardHunk={(hunk) => applyDiffHunk(hunk, true)} busy={locked || Boolean(modal || confirmation)} dirty={diffDirty} draftRevision={diffDraftRevision}
-          searchQuery={commitTabOpen && selection?.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
-          hidden={tab !== 'diff' || loading} repositoryPath={repository.path} onSave={saveFile('diff')} onDirty={setDiffDirty} saveRef={diffSave} onLineHistory={openLineHistory} onEditWorktree={() => { if (selection) openDocument({ path: selection.path, mode: 'file' }); }} />}
-        {repository && <DocumentViewer repositoryPath={repository.path} selection={documentFile} hidden={tab !== 'document' || loading} onHistory={browseHistory} onEdit={gitSettings.editorPath ? editDocument : undefined}
-          busy={locked} onSave={saveFile('document')} onDirty={setDocumentDirty} saveRef={documentSave}
-          onLineHistory={openLineHistory} />}
+          : <History onOpen={showCommit} filters={historyScope.filters} fileScope={!!historyScope.file}
+            onFilters={filters => { const query = historySearch; changeHistoryScope({ ...historyScope, filters }); setHistorySearch(query); }} outgoingHashes={outgoingHashes} repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={(!historyScope.file || historyScope.file.directory) && !historyScope.filters} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
+        {repository && tabs.map(item => {
+          if (item.id !== editorId && !item.dirty) return null;
+          const hidden = tab !== 'editor' || item.id !== editorId || loading;
+          const onDirty = (dirty: boolean) => setTabs(prev => prev.some(t => t.id === item.id && t.dirty !== dirty)
+            ? prev.map(t => t.id === item.id ? { ...t, dirty } : t) : prev);
+          const key = item.instance;
+          return item.kind === 'diff' ? <DiffTab key={key} path={repository.path} item={item} revision={changesRevision} hidden={hidden}
+            query={commitTabOpen && item.file.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
+            locked={locked || Boolean(modal || confirmation)} onDirty={onDirty} onSave={saveFile} onHistory={openLineHistory}
+            edit={() => openDocument({ path: item.file.path, mode: 'file' })} onHunk={applyDiffHunk} />
+          : <DocumentViewer key={key} repositoryPath={repository.path} selection={item.file} hidden={hidden} onHistory={browseHistory}
+            onEdit={editorPath ? () => { void api.openExternalEditor(repository.path, item.file.path).catch(report); } : undefined}
+            busy={locked} onSave={saveFile} onDirty={onDirty} saveRef={item.save} onLineHistory={openLineHistory} />;
+        })}
         {repository && conflictFile && <ConflictEditor key={`${repository.path}\0${conflictFile}`} repository={repository.path} file={conflictFile} active={tab === 'conflict' && !loading} locked={locked || Boolean(modal || confirmation)}
           layout={preferences.conflictLayout} onLayout={(conflictLayout) => patchPreferences({ conflictLayout })}
-          onDirty={setConflictDirty} onResolved={closeConflict} onDiscardDraft={discardConflictDraft} perform={perform} onEdit={gitSettings.editorPath ? () => { void api.openExternalEditor(repository.path, conflictFile).catch(report); } : undefined} />}
-      </div><WorkbenchPanel repository={repository} logs={logs} showOutput={preferences.showOutput} height={preferences.outputHeight} theme={preferences.theme} fontSize={preferences.fontSize} terminalRequest={terminalRequest} outputRequest={outputRequest} liveOutput={gitTask?.output}
-        onShowOutput={(showOutput) => patchPreferences({ showOutput })} onHeight={(outputHeight) => patchPreferences({ outputHeight })} onBusy={terminalBusy} onNewTerminal={() => requestTerminal(true)} canOpenTerminal={Boolean(repository && desktop && !loading)}
+          onDirty={setConflictDirty} onResolved={closeConflict} onDiscardDraft={discardConflictDraft} perform={perform} onEdit={editorPath ? () => { void api.openExternalEditor(repository.path, conflictFile).catch(report); } : undefined} />}
+      </div><WorkbenchPanel repository={repository} logs={logs} showOutput={preferences.showOutput} height={layout.outputHeight} maxHeight={layout.maxHeight} collapsed={!repository ? !logs.length : project.hideBottom} theme={preferences.theme} fontSize={preferences.fontSize} terminalRequest={terminalRequest} outputRequest={outputRequest} liveOutput={gitTask?.output}
+        onShowOutput={(showOutput) => patchPreferences({ showOutput })} onHeight={(outputHeight) => patchProject({ outputHeight })} onBusy={terminalBusy} onNewTerminal={() => requestTerminal(true)} canOpenTerminal={Boolean(repository && desktop && !loading)}
         onClear={() => { setConfirmation({ title: '清空输出', description: '清空当前会话的全部 Git 输出记录？清空后无法恢复。', confirmAction: '清空', onConfirm: () => { setLogs([]); setConfirmation(null); } }); }} />
       </main>
-      <Splitter label="调整更改面板宽度" value={preferences.rightWidth} min={260} max={560} reverse onChange={(rightWidth) => patchPreferences({ rightWidth })} />
+      {repository && !project.hideRight && <Splitter label="调整更改面板宽度" value={layout.rightWidth} min={260} max={layout.maxRight} reverse onChange={rightWidth => patchProject({ rightWidth })} />}
       <aside className="changes-panel"><div className="right-panel-header"><div className="right-panel-tabs" role="tablist" aria-label="右侧面板">
         {commitTabOpen && <div className={`right-panel-tab ${rightTab === 'commit' ? 'active' : ''}`}><button id="commit-changes-tab" role="tab" aria-selected={rightTab === 'commit'} aria-controls="commit-changes" onClick={() => setRightTab('commit')}>提交变更</button><button className="tab-close" aria-label="关闭提交变更标签" title="关闭提交变更" onClick={closeCommitTab}><X size={12} /></button></div>}
         <button role="tab" aria-selected={rightTab === 'changes'} className={rightTab === 'changes' ? 'active' : ''} onClick={() => setRightTab('changes')}>Git 变更</button><button role="tab" aria-selected={rightTab === 'directory'} className={rightTab === 'directory' ? 'active' : ''} onClick={() => setRightTab('directory')}>目录</button>
@@ -884,26 +940,54 @@ function Workbench() {
           </CollapsibleSection>
           {repository && !repository.files.length && <div className="clean-state"><CircleCheck size={25} strokeWidth={1.4} /><span>工作区干净</span><small>没有待提交的更改</small></div>}
         </div>
-        <form className="commit-form" onSubmit={(event) => { event.preventDefault(); submit(); }}><textarea aria-label="提交信息" placeholder="输入提交信息…" value={message} disabled={!repository || locked} onChange={(event) => { if (repository) setDrafts((previous) => ({ ...previous, [repository.path]: event.target.value })); }} /><label className="amend-option"><input type="checkbox" checked={amend} disabled={!repository?.hasHead || locked || Boolean(repository.operation)} onChange={(event) => { const checked = event.target.checked; setAmend(checked); if (repository) setDrafts((previous) => ({ ...previous, [repository.path]: checked ? message || repository.headMessage : '' })); }} />修改最近一次提交</label>{amend && <p className="amend-hint">Amend 将重写最近提交；请确认该提交尚未共享。</p>}{!stagedFiles.length && !!workingFiles.length && <p className="commit-scope">将提交全部更改，包含未跟踪文件。</p>}<button type="submit" className="commit-button" disabled={locked || !message.trim() || !canSubmit}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={16} />}<span>{busy || (amend ? '修改最近提交' : stagedFiles.length ? '提交暂存更改' : '提交全部更改')}</span></button></form>
+        <CommitForm key={repository?.path} repo={repository} busy={busy} locked={locked} canSubmit={canSubmit} message={message}
+          staged={stagedFiles.length} working={workingFiles.length} amend={amend} onAmend={setAmend} options={project} onOptions={patchProject}
+          onMessage={value => { if (repository) setDrafts(prev => ({ ...prev, [draftKey]: value })); }} submit={submit}
+          recent={commitHistory[repository?.path ?? ''] ?? []} />
         </div>
       </aside>
     </div>
-    <footer className="statusbar"><span className="status-brand"><img src={logo} width={16} height={16} alt="" /></span>{repository ? <><span><GitBranch size={12} />{repository.branch}</span><span><Files size={12} />{repository.files.length} 个更改</span></> : <span><CircleCheck size={12} />就绪</span>}<span className="spacer" />{(busy || loading || refreshing) && <span><LoaderCircle size={12} className="spin" />{busy || (loading ? '打开仓库…' : '刷新中…')}</span>}{gitTask && !modal && <button onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button>}<button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
+    <footer className="statusbar"><span className="status-brand"><img src={logo} width={16} height={16} alt="" /></span>{repository ? <><span className="status-branch" title={repository.branch}><GitBranch size={12} /><span className="ellipsis">{repository.branch}</span></span><span><Files size={12} />{repository.files.length} 个更改</span></> : <span><CircleCheck size={12} />就绪</span>}<span className="spacer" />{(busy || loading || refreshing) && <span><LoaderCircle size={12} className="spin" />{busy || (loading ? '打开仓库…' : '刷新中…')}</span>}{gitTask && !modal && <button onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button>}<button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
+    {success && !locked && <div role="status" className="task-success"><CircleCheck size={15}/><span className="ellipsis">{success}</span></div>}
     {actions.dialogs}
+    {picker && <QuickPicker key={picker} path={picker === 'files' ? repository?.path : undefined} onClose={() => setPicker(null)}
+      onOpen={path => openDocument({ path, mode: 'file' })} commands={[
+        { label: '打开仓库', action: () => void openRepository(), disabled: locked || !desktop },
+        { label: '快速打开文件', action: () => setPicker('files'), disabled: locked || !repository },
+        { label: '刷新仓库', action: () => void refresh('manual'), disabled: locked || !repository },
+        { label: '打开命令行', action: openTerminal, disabled: !repository },
+        { label: '新建并切换分支', action: () => { setBranchInput(''); setModal('branch'); }, disabled: locked || !repository?.hasHead },
+        { label: '切换主题', action: () => patchPreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' }) },
+        { label: '复制仓库路径', action: copyRepositoryPath, disabled: !repository },
+        { label: '设置', action: () => setModal('settings'), disabled: locked },
+        { label: '自定义快捷键', action: () => setModal('shortcuts') },
+        { label: '远程库与凭据', action: () => setModal('remotes'), disabled: locked || !repository },
+        { label: '工作树管理', action: () => setModal('worktrees'), disabled: locked || !repository },
+        { label: '分支与历史管理', action: () => setModal('manage'), disabled: locked || !repository?.hasHead },
+        { label: 'Reflog 恢复', action: () => setModal('reflog'), disabled: locked || !repository },
+        { label: '本地标签', action: () => setModal('tags'), disabled: locked || !repository },
+      ]} />}
+    <ExitGuard busy={locked} report={report} drafts={[
+      ...pending.map(item => ({ label: editorLabel(item), review: () => selectTab(item), save: () => item.save.current?.() })),
+
+      ...(conflictDirty ? [{ label: '冲突 · ' + conflictFile, review: () => setTab('conflict') }] : []),
+    ]} />
     {confirmation && <ConfirmationDialog request={confirmation} busy={locked} onClose={() => { if (!locked) setConfirmation(null); }} />}
     {checkoutPrompt && <CheckoutDialog name={checkoutPrompt.request.name} preview={checkoutPrompt.preview} busy={locked}
       onClose={() => { if (!locked) setCheckoutPrompt(null); }} onConfirm={(strategy) => runCheckout(checkoutPrompt.request, undefined, strategy)} />}
     {modal === 'remotes' && repository && <RemoteManager key={repository.path} repository={repository} busy={locked} run={perform} onClose={() => { if (!locked) setModal(null); }} />}
-    {modal === 'settings' && <SettingsDialog settings={gitSettings} fontSize={preferences.fontSize} onClose={closeModal}
+    {modal === 'settings' && <SettingsDialog project={repository?.path} settings={gitSettings} fontSize={preferences.fontSize} onClose={closeModal}
       onSaved={(value, fontSize) => { setGitSettings(value); patchPreferences({ fontSize }); setModal(null); }} />}
     {modal === 'reflog' && repository && <ReflogDialog repository={repository} locked={locked} perform={perform} onClose={closeModal} />}
+    {modal === 'manage' && repository && <BranchTools repository={repository} preferences={project} onOptions={patchProject} locked={locked}
+      dirty={hasEdits || conflictDirty} pushRemote={pushRemote} perform={perform} runTask={runGitTask} checkout={checkout} close={() => setModal(null)} />}
     {modal === 'worktrees' && repository && <WorktreeDialog repository={repository} locked={locked} perform={perform} onClose={closeModal} onOpen={path => { setModal(null); void openRepository(path); }} />}
     {modal === 'tags' && repository && <TagList repository={repository} locked={locked} perform={perform} onClose={closeModal}
       onOpen={(tag) => { setModal(null); browseHistory(`refs/tags/${tag.name}`, `标签 · ${tag.name}`); }} />}
     {modal === 'shortcuts' && <ShortcutsDialog shortcuts={preferences.shortcuts} onSave={(shortcuts) => { patchPreferences({ shortcuts }); setModal(null); }} onClose={() => setModal(null)} />}
-    {modal && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
+    {modal && modal !== 'manage' && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
       {gitTask && <div className="git-task-progress"><span className="ellipsis" role="status">{gitTask.output.trimEnd().split('\n').at(-1) || busy}</span><button type="button" onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button></div>}
-      {modal === 'about' ? <div className="about-content"><div className="about-brand"><img src={logo} width={36} height={36} alt="" /><h2>RepoNook <small>0.1.0</small></h2></div><p>管理仓库、审查差异、追踪提交历史。</p><p className="muted">使用系统 Git，兼容现有配置与凭据。</p><div className="about-tech"><span><Settings2 size={14} />{gitVersion}</span></div><button className="primary dialog-ok" onClick={closeModal}>确定</button></div>
+      {modal === 'about' ? <div className="about-content"><div className="about-brand"><img src={logo} width={36} height={36} alt="" /><h2>RepoNook <small>{version}</small></h2></div><p>管理仓库、审查差异、追踪提交历史。</p><p className="muted">使用系统 Git，兼容现有配置与凭据。</p><div className="about-tech"><span><Settings2 size={14} />{gitVersion}</span></div><button className="primary dialog-ok" onClick={closeModal}>确定</button></div>
         : <form className="dialog-form" onSubmit={submitModal}>
           {(modal === 'clone' || modal === 'init') && <>{modal === 'clone' && <label>远程地址<input autoFocus value={urlInput} onChange={(event) => setUrlInput(event.target.value)} placeholder="https://github.com/owner/repository.git" required disabled={locked} /></label>}<label>{modal === 'clone' ? '目标目录（新目录或空目录）' : '仓库目录'}<div className="path-field"><input autoFocus={modal !== 'clone'} aria-label="仓库目录" value={pathInput} onChange={(event) => setPathInput(event.target.value)} placeholder="输入本地目录的完整路径" required disabled={locked} /><button type="button" className="icon-button" aria-label="浏览目录" onClick={() => { void chooseTarget(); }} disabled={locked}><FolderOpen size={16} /></button></div></label>{modal === 'init' && <p className="muted">在目标目录执行 git init，保留目录内现有文件。</p>}</>}
           {modal === 'branch' && <label>分支名称<input autoFocus value={branchInput} onChange={(event) => setBranchInput(event.target.value)} placeholder="feature/my-change" required disabled={locked} /></label>}

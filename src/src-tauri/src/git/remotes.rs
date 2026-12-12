@@ -19,6 +19,10 @@ pub fn remote_urls(path: &Path, name: &str, push: bool) -> AppResult<Vec<String>
         args.push("--push");
     }
     args.extend(["--", name]);
+    urls_for_known_remote(path, args)
+}
+
+fn urls_for_known_remote(path: &Path, args: Vec<&str>) -> AppResult<Vec<String>> {
     Ok(string(&run(path, args, "无法读取远程地址")?)
         .lines()
         .map(str::to_owned)
@@ -42,14 +46,18 @@ pub fn remotes(path: &Path) -> AppResult<Vec<Remote>> {
     order
         .into_iter()
         .map(|name| {
-            let fetch_urls: Vec<_> = remote_urls(path, &name, false)?
-                .into_iter()
-                .map(|url| redact_url(&url))
-                .collect();
-            let push_urls: Vec<_> = remote_urls(path, &name, true)?
-                .into_iter()
-                .map(|url| redact_url(&url))
-                .collect();
+            let fetch_urls: Vec<_> =
+                urls_for_known_remote(path, vec!["remote", "get-url", "--all", "--", &name])?
+                    .into_iter()
+                    .map(|url| redact_url(&url))
+                    .collect();
+            let push_urls: Vec<_> = urls_for_known_remote(
+                path,
+                vec!["remote", "get-url", "--all", "--push", "--", &name],
+            )?
+            .into_iter()
+            .map(|url| redact_url(&url))
+            .collect();
             Ok(Remote {
                 name,
                 url: fetch_urls.first().cloned().unwrap_or_default(),

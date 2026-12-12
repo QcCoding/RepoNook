@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "RepoNook · Git 工作台", "width": 1480, "height": 940, "minWidth": 1050, "minHeight": 680, "center": true, "decorations": false, "devtools": false, "zoomHotkeysEnabled": false }],
+    "windows": [{ "title": "RepoNook · Git 工作台", "width": 1480, "height": 940, "minWidth": 1050, "minHeight": 680, "center": true, "decorations": false, "dragDropEnabled": false, "devtools": false, "zoomHotkeysEnabled": false }],
     "security": {
       "devCsp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420",
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; connect-src 'self' ipc: http://ipc.localhost"

@@ -84,10 +84,18 @@ export function Changes({ working, staged, unmerged, locked, collapsed, onToggle
     const folders = treeCollapsed(key);
     const nodes = buildFileTree(files, compact, folders);
     const visible = visibleTreeFiles(nodes, folders);
-    const count = selected.group === key ? selected.paths.length : 0;
+    const chosen = selected.group === key ? files.filter(f => selectedPaths.has(f.path)) : [];
+    const count = chosen.length;
     return <CollapsibleSection title={labels.title} count={files.length} collapsed={Boolean(collapsed[key])} onToggle={() => onToggle(key)}
       actions={key !== 'unmerged' && <button className="icon-button" aria-label={inIndex ? '取消全部暂存' : '暂存所有更改'} title={inIndex ? '取消全部暂存' : '暂存所有更改'} disabled={locked || !files.length} onClick={() => onStage(files, inIndex)}>{inIndex ? <Minus size={14} /> : <Plus size={14} />}</button>}>
-      {count > 1 && <div className="change-selection-hint">已选 {count} 个文件</div>}
+      {count > 1 && <div className="change-selection-hint batch-actions">
+        <span>已选 {count} 个文件</span>
+        {key !== 'unmerged' && <>
+          <button disabled={locked} onClick={() => onStage(chosen, inIndex)}>{inIndex ? '取消暂存' : '暂存'}</button>
+          {onStash && <button disabled={locked} onClick={() => onStash(chosen.map(f => f.path))}>储藏</button>}
+          {!inIndex && <button disabled={locked} className="danger-text" onClick={() => onDiscard(chosen)}>撤销</button>}
+        </>}
+      </div>}
       <div aria-label={labels.label} onKeyDown={(event) => {
         if (matchesShortcut(event.nativeEvent, shortcuts.selectChanges)) { event.preventDefault(); event.stopPropagation(); setSelected({ group: key, paths: files.map((file) => file.path), anchor: files[0]?.path ?? '' }); }
       }}>{!!files.length && <FileTree nodes={nodes} label={labels.tree} rootLabel={rootLabel} collapsed={folders} onToggle={(path) => onTreeToggle(key, path)}

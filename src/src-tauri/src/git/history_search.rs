@@ -12,7 +12,21 @@ pub fn search_history(path: &Path, search: &HistorySearch) -> AppResult<HistoryP
         history_args(path, search.revision.as_deref(), search.divergence)?
     };
     match args {
-        Some(args) => read_page(path, args, search.skip, search.query.trim()),
+        Some(mut args) => {
+            if let Some(filters) = &search.filters {
+                if search.file.is_none() && !filters.path.is_empty() {
+                    validate_file(&filters.path)?;
+                    args.push(filters.path.clone());
+                }
+            }
+            read_page(
+                path,
+                args,
+                search.skip,
+                search.query.trim(),
+                search.filters.as_ref(),
+            )
+        }
         None => Ok(HistoryPage {
             commits: Vec::new(),
             has_more: false,
@@ -25,6 +39,7 @@ pub(super) fn read_page(
     args: Vec<String>,
     skip: usize,
     query: &str,
+    filters: Option<&crate::model::HistoryFilters>,
 ) -> AppResult<HistoryPage> {
     let mut child = git_command(Some(path))
         .args(args)
@@ -40,6 +55,7 @@ pub(super) fn read_page(
         details
     });
     let query = query.to_lowercase();
+    let author = filters.map(|f| f.author.to_lowercase()).unwrap_or_default();
     let page = (|| -> AppResult<HistoryPage> {
         let mut commits = Vec::new();
         let mut record = Vec::new();
@@ -57,6 +73,17 @@ pub(super) fn read_page(
             let Some(commit) = parse_history(&record)?.pop() else {
                 continue;
             };
+            if let Some(f) = filters {
+                let date = commit.date.get(..10).unwrap_or_default();
+                if (!f.since.is_empty() && date < f.since.as_str())
+                    || (!f.until.is_empty() && date > f.until.as_str())
+                    || (!author.is_empty()
+                        && !commit.author.to_lowercase().contains(&author)
+                        && !commit.email.to_lowercase().contains(&author))
+                {
+                    continue;
+                }
+            }
             if !query.is_empty()
                 && !commit.subject.to_lowercase().contains(&query)
                 && !commit.author.to_lowercase().contains(&query)

@@ -10,6 +10,7 @@ mod terminal;
 use tauri::{Emitter, Manager};
 
 pub use credentials::run_askpass;
+pub use git::run_sequence_editor;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -67,6 +68,7 @@ pub fn run() {
             commands::get_history,
             commands::get_outgoing_commits,
             commands::get_tags,
+            commands::merged_branches,
             commands::get_worktrees,
             commands::get_reflog,
             commands::search_history,
@@ -93,6 +95,7 @@ pub fn run() {
             commands::stage_files,
             commands::preview_discard,
             commands::discard_files,
+            commands::recover_discard,
             commands::apply_diff_hunk,
             commands::commit_changes,
             commands::branch_operation,

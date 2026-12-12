@@ -4,6 +4,8 @@ interface Props { label: string; value: number; min: number; max: number; revers
 export function Splitter({ label, value, min, max, reverse = false, vertical = false, onChange }: Props) {
   const start = useRef({ pointer: 0, value: 0 });
   return <div className={`splitter ${vertical ? 'horizontal' : ''}`} role="separator" aria-label={label} aria-orientation={vertical ? 'horizontal' : 'vertical'} tabIndex={0} aria-valuemin={min} aria-valuemax={max} aria-valuenow={Math.round(value)}
+    title={label + ' · 双击恢复默认尺寸'}
+    onDoubleClick={() => onChange(vertical ? 240 : reverse ? 360 : 232)}
     onPointerDown={(event) => {
       start.current = { pointer: vertical ? event.clientY : event.clientX, value };
       event.currentTarget.setPointerCapture(event.pointerId);

@@ -7,6 +7,7 @@ import { Check, ChevronDown, ChevronUp, Settings2 } from 'lucide-react';
 import { chooseConflictSide, conflictBlocks, conflictRanges, mergeDraft, setConflictRanges } from '../lib/conflict-blocks';
 import type { ConflictRange, ConflictSide } from '../lib/conflict-blocks';
 import { api, asError } from '../lib/api';
+import { Dialog } from './Dialog';
 import type { ConflictFile, ConflictLayout, PerformAction } from '../types';
 
 interface Props {
@@ -111,6 +112,7 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
   const [deleted, setDeleted] = useState(conflict.result === null);
   const [position, setPosition] = useState(0);
   const [onlyConflicts, setOnlyConflicts] = useState(false);
+  const [confirmBase, setConfirmBase] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const readOnly = useMemo(() => new Compartment(), []);
@@ -213,6 +215,8 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
   };
   const accept = () => {
     if (locked || remaining || stale) return;
+    if (usingBase && !confirmBase) { setConfirmBase(true); return; }
+    setConfirmBase(false);
     void perform('接受合并', async () => {
       const value = result !== saved.result ? await api.saveConflict(repository, file, saved.fingerprint, result) : saved;
       setSaved({ ...value, result });
@@ -221,6 +225,13 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
   };
 
   return <>
+    {confirmBase && <Dialog title="确认保留旧版本" onClose={() => setConfirmBase(false)}>
+      <div className="dialog-form">
+        <p>有 {usingBase} 处未选择任一方。将使用共同祖先的内容（可能为空），不保留双方在这些位置的修改，并暂存合并结果。</p>
+        <div className="dialog-actions"><button onClick={() => { setConfirmBase(false); navigate(draft.ranges.findIndex(r => r.choice === 'base')); }}>返回检查</button>
+          <button className="danger-button" disabled={locked || stale || !!remaining} onClick={accept}>保留旧版本并暂存</button></div>
+      </div>
+    </Dialog>}
     <div className="merge-toolbar">
       <div className="merge-controls">
         <strong className="ellipsis" title={file}>{file}</strong><span className="spacer" />
@@ -248,7 +259,12 @@ function MergeEditor({ repository, file, locked, layout, onLayout, onDirty, onRe
     </div>
     <div className="merge-status" role="status">
       {blocks.length > 0 && <span>第 {position + 1} 处 / 共 {blocks.length} 处</span>}
-      <span>{blocks.length && !remaining ? `${usingBase} 处使用旧版本` : `剩余 ${remaining} 处冲突`}</span>
+      <span className={usingBase ? 'merge-pending' : ''}>{blocks.length && !remaining ? `${usingBase} 处使用旧版本` : `剩余 ${remaining} 处冲突`}</span>
+      {usingBase > 0 && <button className="text-button" onClick={() => {
+        const next = draft.ranges.findIndex((r, i) => i > position && r.choice === 'base');
+        navigate(next < 0 ? draft.ranges.findIndex(r => r.choice === 'base') : next);
+      }}>下一处未确认</button>}
+      {draft.ranges.some(r => r.choice === 'manual') && <span>手动修改 {draft.ranges.filter(r => r.choice === 'manual').length} 处</span>}
     </div>
     <div className={`merge-panes merge-${layout}`} onScrollCapture={event => syncScroll(event.target)}>
       {sides.map(side => <section key={side} className={`merge-pane merge-${side}`} aria-label={sideLabels[side]}>

@@ -1,5 +1,25 @@
 use super::*;
 use std::collections::HashSet;
+mod history_edit;
+pub use history_edit::run_sequence_editor;
+
+pub fn merged_branches(path: &Path) -> AppResult<std::collections::HashMap<String, String>> {
+    let output = run(
+        path,
+        [
+            "for-each-ref",
+            "--merged=HEAD",
+            "--format=%(refname:lstrip=2)%00%(objectname)",
+            "refs/heads/",
+        ],
+        "无法读取已合并分支",
+    )?;
+    Ok(string(&output)
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
+        .collect())
+}
 
 pub fn resolve_commit(path: &Path, revision: &str) -> AppResult<String> {
     if revision.is_empty() || revision.starts_with('-') || revision.contains('\0') {
@@ -571,6 +591,70 @@ pub fn execute_operation_task(
     let is_revert = matches!(&operation, Revert { .. });
     let is_continue = matches!(&operation, Continue { .. });
     match operation {
+        Rebase {
+            expected_branch,
+            expected_head,
+            target,
+            expected_target,
+            plan,
+        } => history_edit::rebase(
+            path,
+            &expected_branch,
+            &expected_head,
+            &target,
+            &expected_target,
+            &plan,
+        ),
+        LeasePush {
+            expected_branch,
+            expected_head,
+            remote,
+            expected_url,
+            expected_remote,
+        } => {
+            no_operation(path)?;
+            let head = check_branch_head(path, &expected_branch, &expected_head)?;
+            validate_hash(&expected_remote)?;
+            let urls = remote_urls(path, &remote, true)?;
+            if !matches!(expected_remote.len(), 40 | 64)
+                || urls.len() != 1
+                || remote_urls(path, &remote, false)? != urls
+                || redact_url(&urls[0]) != expected_url
+                || optional(
+                    path,
+                    &[
+                        "config",
+                        "--bool",
+                        "--get",
+                        &format!("remote.{remote}.mirror"),
+                    ],
+                ) == "true"
+            {
+                return Err(AppError::new("远程地址改变或不支持安全覆盖", remote));
+            }
+            let dest = format!("refs/heads/{expected_branch}");
+            let lease = format!("--force-with-lease={dest}:{expected_remote}");
+            let spec = format!("{head}:{dest}");
+            action(
+                network(
+                    path,
+                    &remote,
+                    true,
+                    [
+                        "push",
+                        "--progress",
+                        "--no-follow-tags",
+                        "--no-recurse-submodules",
+                        &lease,
+                        "--",
+                        &remote,
+                        &spec,
+                    ],
+                    task,
+                )?,
+                "受保护推送",
+            )
+        }
         Checkout { commit } => {
             no_operation(path)?;
             let hash = commit_hash(path, &commit)?;

@@ -212,6 +212,20 @@ pub struct RelatedCommits {
     rename_all_fields = "camelCase"
 )]
 pub enum GitOperation {
+    Rebase {
+        expected_branch: String,
+        expected_head: String,
+        target: String,
+        expected_target: String,
+        plan: Vec<(String, String)>,
+    },
+    LeasePush {
+        expected_branch: String,
+        expected_head: String,
+        remote: String,
+        expected_url: String,
+        expected_remote: String,
+    },
     Checkout {
         commit: String,
     },
@@ -396,11 +410,21 @@ pub struct ReflogEntry {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySearch {
+    pub filters: Option<HistoryFilters>,
     pub query: String,
     pub skip: usize,
     pub revision: Option<String>,
     pub divergence: bool,
     pub file: Option<HistoryPath>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct HistoryFilters {
+    pub author: String,
+    pub since: String,
+    pub until: String,
+    pub path: String,
 }
 
 #[derive(Debug, Deserialize)]

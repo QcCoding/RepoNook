@@ -1,4 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+// jsdom has no layout engine, but CodeMirror measures the caret after input.
+if (!Range.prototype.getClientRects) {
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { value: () => [] },
+    getBoundingClientRect: { value: () => new DOMRect() },
+  });
+}
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FileEditor } from './FileEditor';
 import { DiffViewer } from './DiffViewer';

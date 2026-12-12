@@ -10,6 +10,7 @@ type RepositoryLocks = Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
 
 #[derive(Clone, Default)]
 pub struct BackendState {
+    recovery: git::RecoverySlot,
     locks: RepositoryLocks,
     pub git_tasks: git::GitTasks,
 }
@@ -110,6 +111,14 @@ pub async fn get_reflog(
         git::reflog(root, branch.as_deref(), skip)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn merged_branches(
+    state: State<'_, BackendState>,
+    path: String,
+) -> AppResult<HashMap<String, String>> {
+    with_repository(state.inner().clone(), path, git::merged_branches).await
 }
 
 #[tauri::command]
@@ -416,9 +425,26 @@ pub async fn discard_files(
     state: State<'_, BackendState>,
     path: String,
     files: Vec<DiscardFile>,
+    backup: Option<bool>,
 ) -> AppResult<ActionResult> {
+    let slot = state.recovery.clone();
     with_repository(state.inner().clone(), path, move |root| {
+        if backup == Some(true) {
+            return git::backup_discard(root, &files, &slot);
+        }
         git::discard_files(root, &files)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn recover_discard(
+    state: State<'_, BackendState>,
+    path: String,
+) -> AppResult<ActionResult> {
+    let slot = state.recovery.clone();
+    with_repository(state.inner().clone(), path, move |root| {
+        git::recover_discard(root, &slot)
     })
     .await
 }

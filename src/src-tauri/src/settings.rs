@@ -16,6 +16,7 @@ pub struct GitSettings {
     pub user_name: String,
     pub user_email: String,
     pub editor_path: String,
+    pub project_editors: std::collections::HashMap<String, String>,
 }
 
 pub fn current() -> GitSettings {
@@ -72,6 +73,16 @@ pub fn save_settings(app: AppHandle, mut settings: GitSettings) -> AppResult<Git
     let mut current = SETTINGS
         .write()
         .map_err(|_| AppError::new("无法锁定 RepoNook 设置", ""))?;
+    settings
+        .project_editors
+        .retain(|_, editor| !editor.is_empty());
+    for (repo, editor) in &settings.project_editors {
+        if current.project_editors.get(repo) != Some(editor)
+            && (!Path::new(editor).is_absolute() || !Path::new(editor).is_file())
+        {
+            return Err(AppError::new("请选择有效的仓库编辑器路径", editor));
+        }
+    }
     let path = settings_path(&app)?;
     let directory = path
         .parent()

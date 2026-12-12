@@ -22,6 +22,8 @@ mod remotes;
 pub use remotes::*;
 mod changes;
 pub use changes::*;
+mod recovery;
+pub use recovery::*;
 mod explorer;
 pub use explorer::*;
 mod completion;

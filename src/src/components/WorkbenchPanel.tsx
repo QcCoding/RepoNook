@@ -11,7 +11,8 @@ const emptyPanel: Panel = { sessions: [], selected: 'output' };
 const terminalLabel = (number: number) => number === 1 ? '命令行' : `命令行 ${number}`;
 export interface TerminalRequest { repository: Repository; newSession: boolean }
 
-export function WorkbenchPanel({ repository, logs, showOutput, height, theme, fontSize, terminalRequest, outputRequest, liveOutput, onShowOutput, onHeight, onClear, onBusy, onNewTerminal, canOpenTerminal }: {
+export function WorkbenchPanel({ collapsed, maxHeight, repository, logs, showOutput, height, theme, fontSize, terminalRequest, outputRequest, liveOutput, onShowOutput, onHeight, onClear, onBusy, onNewTerminal, canOpenTerminal }: {
+  collapsed?: boolean; maxHeight?: number;
   repository: Repository | null; logs: LogEntry[]; showOutput: boolean; height: number; theme: 'dark' | 'light'; terminalRequest: TerminalRequest | null; outputRequest: number;
   fontSize: number;
   liveOutput?: string;
@@ -28,7 +29,7 @@ export function WorkbenchPanel({ repository, logs, showOutput, height, theme, fo
   const panel = panels[path] ?? emptyPanel;
   const hasTerminal = panel.sessions.length > 0;
   const active = panel.selected === 'output' && !showOutput ? panel.lastTerminal ?? 'output' : panel.selected;
-  const visible = showOutput || hasTerminal;
+  const visible = !collapsed && (showOutput || hasTerminal);
   useEffect(() => {
     if (!terminalRequest || terminalRequest === seenTerminalRequest.current) return;
     seenTerminalRequest.current = terminalRequest;
@@ -63,7 +64,7 @@ export function WorkbenchPanel({ repository, logs, showOutput, height, theme, fo
     return { ...previous, [path]: { ...current, sessions, selected: current.selected === number ? neighbor : current.selected, lastTerminal: current.lastTerminal === number ? neighbor : current.lastTerminal } };
   });
   return <>
-    {visible && <Splitter label="调整输出面板高度" value={height} min={hasTerminal ? 150 : 90} max={500} reverse vertical onChange={onHeight} />}
+    {visible && <Splitter label="调整输出面板高度" value={height} min={hasTerminal ? 150 : 90} max={maxHeight ?? 500} reverse vertical onChange={onHeight} />}
     <section className="output-panel" aria-label="输出与命令行" hidden={!visible}>
       <div className="panel-heading bottom-panel-tabs"><div ref={tabs} role="tablist" aria-label="底部面板标签">
         {panel.sessions.map((number) => <div key={number} className={`bottom-panel-tab ${active === number ? 'active' : ''}`}>
@@ -75,7 +76,7 @@ export function WorkbenchPanel({ repository, logs, showOutput, height, theme, fo
       <span className="spacer" />{active === 'output' && <button className="icon-button" title="清空输出" aria-label="清空输出" onClick={onClear}><Trash2 size={12} /></button>}</div>
       {showOutput && <div className="output-content" hidden={active !== 'output'} ref={output}>{!logs.length && <div className="output-idle"><span className="output-dot" />RepoNook 已就绪。Git 操作结果将在此显示。</div>}{logs.map((entry) => <div className={`output-entry ${entry.error ? 'error' : ''}`} key={entry.id}><span className="output-time">[{entry.time}]</span><strong>{entry.label}</strong>{entry.body && <pre>{entry.body}</pre>}</div>)}{liveOutput && <div className="output-entry"><pre>{liveOutput}</pre></div>}</div>}
       {Object.values(panels).flatMap(({ repository: target, sessions }) => target ? sessions.map((number) => {
-        const selected = target.path === path && active === number;
+        const selected = visible && target.path === path && active === number;
         return <Suspense key={`${target.path}\0${number}`} fallback={selected ? <p className="panel-hint">正在打开命令行…</p> : null}>
           <TerminalPane repository={selected && repository ? repository : target} active={selected} theme={theme} fontSize={fontSize} onBusy={onBusy} />
         </Suspense>;

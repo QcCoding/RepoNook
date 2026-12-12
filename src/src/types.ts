@@ -10,7 +10,8 @@ export interface TerminalCompletionContext { branches: Branch[]; tags: string[];
 export interface RemoteBranch { remote: string; name: string; hash: string }
 export interface Commit { hash: string; parents: string[]; author: string; email: string; date: string; subject: string; refs: string[] }
 export interface HistoryPage { commits: Commit[]; hasMore: boolean }
-export interface HistorySearch { query: string; skip: number; revision: string | null; divergence: boolean; file?: { path: string; directory: boolean } }
+export interface HistoryFilters { author: string; since: string; until: string; path: string }
+export interface HistorySearch { query: string; skip: number; revision: string | null; divergence: boolean; file?: { path: string; directory: boolean }; filters?: HistoryFilters }
 export interface Remote { name: string; url: string; pushUrl: string; fetchUrls: string[]; pushUrls: string[] }
 export interface RemoteInput { originalName: string | null; name: string; url: string; pushUrl: string }
 export interface CredentialInfo { supported: boolean; saved: boolean; username: string }
@@ -23,6 +24,8 @@ export interface Repository {
 export interface Stash { reference: string; hash: string; message: string; date: string }
 type BranchHead = { expectedBranch: string; expectedHead: string };
 export type GitOperation =
+  | ({ kind: 'rebase'; target: string; expectedTarget: string; plan: [string, string][] } & BranchHead)
+  | ({ kind: 'leasePush'; remote: string; expectedUrl: string; expectedRemote: string } & BranchHead)
   | { kind: 'checkout'; commit: string }
   | { kind: 'checkoutTracking'; name: string; localName: string }
   | { kind: 'createBranch'; commit: string; name: string; checkout: boolean }
@@ -76,11 +79,13 @@ export interface LineAttribution extends BlameLine { originalLine: number; origi
 export interface LineHistoryEntry { commit: Commit; message: string; path: string; originalPath: string | null; line: number; side: 'left' | 'right'; patch: string }
 export interface LineHistoryPage { entries: LineHistoryEntry[]; hasMore: boolean; incomplete: boolean }
 export interface RecentRepository { path: string; name: string; openedAt: string }
-export interface GitSettings { gitPath: string; userName: string; userEmail: string; editorPath: string }
+export interface GitSettings { gitPath: string; userName: string; userEmail: string; editorPath: string; projectEditors?: Record<string,string> }
 export interface ReflogEntry { hash: string; date: string; action: string; subject: string }
 export interface WorktreeInfo { path: string; head: string; branch: string | null; main: boolean; current: boolean; locked: boolean; prunable: boolean; dirty: boolean | null }
 export interface GitTag { oid: string; annotation: string | null; name: string; hash: string; commit: boolean }
 export interface Preferences {
+  projects: Record<string, ProjectPreferences>;
+  pinned: string[];
   shortcuts: import('./lib/shortcuts').Shortcuts;
   recent: RecentRepository[]; lastRepositoryPath: string | null; theme: 'dark' | 'light';
   fontSize: number;
@@ -88,6 +93,12 @@ export interface Preferences {
   conflictLayout: ConflictLayout;
   compactChanges: boolean; collapsedSections: Record<string, boolean>; collapsedBranches: Record<string, boolean>;
   collapsedFiles: Record<string, boolean>;
+}
+export interface ProjectPreferences {
+  remote?: string; stagedOnly?: boolean; template?: string;
+  leftWidth?: number; rightWidth?: number; outputHeight?: number;
+  hideLeft?: boolean; hideRight?: boolean; hideBottom?: boolean;
+  favoriteBranches?: string[]; recentBranches?: string[];
 }
 export interface LogEntry { id: number; time: string; label: string; body: string; error: boolean }
 export type TerminalEvent = { kind: 'data'; data: number[] } | { kind: 'ready'; cwd: string } | { kind: 'busy' } | { kind: 'exit'; code: number } | { kind: 'error'; message: string };

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Main workbench permissions",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-start-dragging", "dialog:allow-open", "opener:allow-reveal-item-in-dir"]
+  "permissions": ["core:default", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-destroy", "core:window:allow-start-dragging", "dialog:allow-open", "opener:allow-reveal-item-in-dir"]
 }
