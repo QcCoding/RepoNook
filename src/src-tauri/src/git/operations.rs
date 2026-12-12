@@ -64,36 +64,34 @@ pub(super) fn validate_branch(path: &Path, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn git_path_exists(path: &Path, name: &str) -> bool {
-    let git_path = optional(path, &["rev-parse", "--git-path", name]);
-    !git_path.is_empty() && path.join(git_path).exists()
-}
-
 pub fn operation_state(path: &Path) -> Option<String> {
-    if git_path_exists(path, "rebase-merge") || git_path_exists(path, "rebase-apply") {
+    // All operation markers live in the current worktree's Git directory, not the common dir.
+    let directory = optional(path, &["rev-parse", "--absolute-git-dir"]);
+    if directory.is_empty() {
+        return None;
+    }
+    let git = Path::new(&directory);
+    if git.join("rebase-merge").exists() || git.join("rebase-apply").exists() {
         return Some("rebase".into());
     }
-    if git_path_exists(path, "CHERRY_PICK_HEAD") {
+    if git.join("CHERRY_PICK_HEAD").exists() {
         return Some("cherry-pick".into());
     }
-    if git_path_exists(path, "REVERT_HEAD") {
+    if git.join("REVERT_HEAD").exists() {
         return Some("revert".into());
     }
-    if git_path_exists(path, "MERGE_HEAD") {
+    if git.join("MERGE_HEAD").exists() {
         return Some("merge".into());
     }
-    if git_path_exists(path, "sequencer/todo") {
-        let todo = optional(path, &["rev-parse", "--git-path", "sequencer/todo"]);
-        if let Ok(todo) = fs::read_to_string(path.join(todo)) {
-            return Some(
-                if todo.trim_start().starts_with("revert ") {
-                    "revert"
-                } else {
-                    "cherry-pick"
-                }
-                .into(),
-            );
-        }
+    if let Ok(todo) = fs::read_to_string(git.join("sequencer/todo")) {
+        return Some(
+            if todo.trim_start().starts_with("revert ") {
+                "revert"
+            } else {
+                "cherry-pick"
+            }
+            .into(),
+        );
     }
     None
 }

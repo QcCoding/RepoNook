@@ -535,7 +535,10 @@ button.primary:hover:not(:disabled) { background: var(--blue-hover); }
 .directory-status.status-A, .directory-status.status-\? { color: var(--green); }
 .directory-status.status-D, .directory-status.status-U { color: var(--red); }
 .directory-ignored-label { font-size: 0.923rem; color: var(--muted); white-space: nowrap; margin-left: auto; }
-.directory-view { flex: 1; min-height: 0; overflow: auto; }
+.directory-view { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }
+.directory-hint .panel-hint { height: 28px; display: flex; align-items: center; gap: 6px; margin: 0 10px 0 0; white-space: nowrap; }
+.directory-hint .panel-hint > span { overflow: hidden; text-overflow: ellipsis; }
+.directory-hint .text-button { flex-shrink: 0; }
 .directory-search { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 6px; padding: 8px 10px; background: var(--panel-bg); border-bottom: 1px solid var(--border-subtle); }
 .directory-search .search-field { flex: 1; min-width: 0; max-width: none; height: 28px; }
 .directory-search .search-field > svg { flex-shrink: 0; }

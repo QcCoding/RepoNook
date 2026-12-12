@@ -444,23 +444,7 @@ pub fn changed_files(path: &Path) -> AppResult<Vec<FileStatus>> {
     Ok(file_changes(changes::status(path)?))
 }
 
-pub fn repository(path: &Path) -> AppResult<Repository> {
-    let files = changed_files(path)?;
-    let head = optional(path, &["rev-parse", "--verify", "HEAD"]);
-    let has_head = !head.is_empty();
-    let symbolic = optional(path, &["symbolic-ref", "--quiet", "HEAD"]);
-    let detached = symbolic.is_empty() && has_head;
-    let branch = if detached {
-        format!(
-            "HEAD @ {}",
-            optional(path, &["rev-parse", "--short", "HEAD"])
-        )
-    } else {
-        symbolic
-            .strip_prefix("refs/heads/")
-            .unwrap_or(&symbolic)
-            .to_owned()
-    };
+fn repository_branches(path: &Path) -> AppResult<Vec<Branch>> {
     let branch_output = run(
         path,
         [
@@ -472,7 +456,7 @@ pub fn repository(path: &Path) -> AppResult<Repository> {
         ],
         "无法读取分支",
     )?;
-    let branches: Vec<_> = String::from_utf8_lossy(&branch_output.stdout)
+    let branches = String::from_utf8_lossy(&branch_output.stdout)
         .lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split('\0').collect();
@@ -501,34 +485,70 @@ pub fn repository(path: &Path) -> AppResult<Repository> {
             })
         })
         .collect();
-    let current = branches.iter().find(|branch| branch.current);
-    let sync = current.and_then(|branch| branch.sync.as_ref());
-    let upstream = current
-        .filter(|_| sync.is_some())
-        .map(|branch| branch.upstream.clone())
-        .unwrap_or_default();
-    let remotes = remotes(path)?;
-    Ok(Repository {
-        path: display_path(path),
-        name: path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        branch,
-        detached,
-        has_head,
-        head,
-        upstream,
-        ahead: sync.map_or(0, |value| value.ahead),
-        behind: sync.map_or(0, |value| value.behind),
-        files,
-        branches,
-        remotes,
-        merging: !optional(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_empty(),
-        operation: operation_state(path),
-        head_message: optional(path, &["log", "-1", "--format=%B", "HEAD", "--"]),
-        stashes: stashes(path)?,
+    Ok(branches)
+}
+
+fn finish_read<T>(task: std::thread::ScopedJoinHandle<'_, AppResult<T>>) -> AppResult<T> {
+    task.join()
+        .map_err(|_| AppError::new("后台读取失败", "Git 查询被中断"))?
+}
+
+pub fn repository(path: &Path) -> AppResult<Repository> {
+    std::thread::scope(|scope| {
+        // Keep all reads inside the repository lock, with at most three Git processes at once.
+        let worktree = scope.spawn(|| {
+            let files = changed_files(path)?;
+            let merging = !optional(path, &["rev-parse", "--verify", "MERGE_HEAD"]).is_empty();
+            Ok((files, merging, operation_state(path)))
+        });
+        let references = scope.spawn(|| Ok((remotes(path)?, stashes(path)?)));
+        let head = optional(path, &["rev-parse", "--verify", "HEAD"]);
+        let has_head = !head.is_empty();
+        let symbolic = optional(path, &["symbolic-ref", "--quiet", "HEAD"]);
+        let detached = symbolic.is_empty() && has_head;
+        let branch = if detached {
+            format!(
+                "HEAD @ {}",
+                optional(path, &["rev-parse", "--short", "HEAD"])
+            )
+        } else {
+            symbolic
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&symbolic)
+                .to_owned()
+        };
+        let branches = repository_branches(path)?;
+        let current = branches.iter().find(|branch| branch.current);
+        let sync = current.and_then(|branch| branch.sync.as_ref());
+        let upstream = current
+            .filter(|_| sync.is_some())
+            .map(|branch| branch.upstream.clone())
+            .unwrap_or_default();
+        let head_message = optional(path, &["log", "-1", "--format=%B", "HEAD", "--"]);
+        let (files, merging, operation) = finish_read(worktree)?;
+        let (remotes, stashes) = finish_read(references)?;
+        Ok(Repository {
+            path: display_path(path),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            branch,
+            detached,
+            has_head,
+            head,
+            upstream,
+            ahead: sync.map_or(0, |value| value.ahead),
+            behind: sync.map_or(0, |value| value.behind),
+            files,
+            branches,
+            remotes,
+            merging,
+            operation,
+            head_message,
+            stashes,
+        })
     })
 }
 

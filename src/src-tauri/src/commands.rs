@@ -846,15 +846,15 @@ mod tests {
     fn profile_secondary_directory_reads() {
         let path = std::env::var("REPONOOK_PROFILE_REPOSITORY").unwrap();
         let started = Instant::now();
-        let files = tauri::async_runtime::block_on(with_repository(
+        let snapshot = tauri::async_runtime::block_on(with_repository(
             BackendState::default(),
             path.clone(),
-            git::changed_files,
+            git::repository,
         ))
         .unwrap();
         println!(
-            "changed files: {} entries, {} ms",
-            files.len(),
+            "open repository: {} changed entries, {} ms",
+            snapshot.files.len(),
             started.elapsed().as_millis()
         );
         let started = Instant::now();
@@ -868,27 +868,44 @@ mod tests {
         );
         assert!(root.iter().all(|entry| !entry.path.contains('/')));
         let selected = std::env::var("REPONOOK_PROFILE_DIRECTORY").ok();
-        if let Some(child) = root.iter().find(|entry| {
-            entry.expandable
-                && selected.as_ref().map_or_else(
-                    || !entry.name.starts_with('.'),
-                    |directory| &entry.path == directory,
-                )
-        }) {
+        let child = selected.or_else(|| {
+            root.iter()
+                .find(|entry| entry.expandable && !entry.name.starts_with('.'))
+                .map(|entry| entry.path.clone())
+        });
+        for (label, directory) in [
+            ("expanded", child),
+            ("wide", std::env::var("REPONOOK_PROFILE_FLAT").ok()),
+        ] {
+            let Some(directory) = directory else { continue };
             let started = Instant::now();
-            let entries =
-                tauri::async_runtime::block_on(get_directory_children(path, child.path.clone()))
-                    .unwrap();
+            let entries = tauri::async_runtime::block_on(get_directory_children(
+                path.clone(),
+                directory.clone(),
+            ))
+            .unwrap();
             println!(
-                "expanded {}: {} entries, {} ms",
-                child.path,
+                "{label}: {} entries, {} ms",
                 entries.len(),
                 started.elapsed().as_millis()
             );
+            let prefix = format!("{directory}/");
             assert!(entries.iter().all(|entry| entry
                 .path
-                .strip_prefix(&format!("{}/", child.path))
+                .strip_prefix(&prefix)
                 .is_some_and(|name| !name.contains('/'))));
         }
+        let started = Instant::now();
+        let files = tauri::async_runtime::block_on(with_repository(
+            BackendState::default(),
+            path,
+            git::changed_files,
+        ))
+        .unwrap();
+        println!(
+            "changed files: {} entries, {} ms",
+            files.len(),
+            started.elapsed().as_millis()
+        );
     }
 }

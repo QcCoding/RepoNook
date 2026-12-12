@@ -1,13 +1,19 @@
 import { startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { LocalUpdateContext, retainEqual } from '../lib/local-updates';
+import { LocalUpdateContext } from '../lib/local-updates';
 import { directoryChildrenCache, directoryCacheKey } from '../lib/secondary-cache';
-import type { MouseEvent, ReactNode } from 'react';
+import type { MouseEvent } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, Folder, FolderGit2, Search, Settings2, X } from 'lucide-react';
 import { api, asError } from '../lib/api';
 import type { DirectoryEntry, DirectorySearchResult, Repository } from '../types';
 import { fileCode } from '../lib/display';
 import { ContextMenu } from './ContextMenu';
 import type { ContextState } from './ContextMenu';
+
+const rowHeight = 28;
+const overscan = 12;
+type DirectoryRow =
+  | { item: DirectoryEntry; depth: number; expanded: boolean; position: number; count: number }
+  | { parent: string; depth: number; error?: string };
 
 interface Props {
   repository: Repository; revision: number; visible: boolean; locked: boolean; collapsed: Record<string, boolean>;
@@ -47,41 +53,6 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     settings.current?.querySelector<HTMLInputElement>('input')?.focus();
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
   }, [settingsOpen]);
-  const wanted = useMemo(() => {
-    const result: string[] = [];
-    const visit = (directory: string) => {
-      result.push(directory);
-      for (const entry of children?.get(directory) ?? []) {
-        if (entry.expandable && (options.includeIgnored || !entry.ignored) && collapsed[entry.path] === false) visit(entry.path);
-      }
-    };
-    if (collapsed[''] !== true) visit('');
-    return JSON.stringify(result);
-  }, [children, collapsed, options.includeIgnored]);
-  useEffect(() => {
-    if (!visible || locked || query) return;
-    let active = true;
-    const directories: string[] = JSON.parse(wanted);
-    const update = (directory: string, entries: DirectoryEntry[]) => setChildren(previous => {
-      const next = retainEqual(previous?.get(directory), entries);
-      return previous?.get(directory) === next ? previous : new Map(previous).set(directory, next!);
-    });
-    for (const directory of directories) {
-      const cached = directoryChildrenCache.peek(directoryCacheKey(repository.path, directory));
-      if (cached) update(directory, cached);
-    }
-    const timer = window.setTimeout(() => { void (async () => {
-      for (const directory of directories) {
-        if (!active) return;
-        try {
-          const entries = await directoryChildrenCache.read(directoryCacheKey(repository.path, directory), `${revision}:${localRevision}:${retry}`,
-            () => api.directoryChildren(repository.path, directory));
-          if (active) startTransition(() => { update(directory, entries); setErrors(previous => previous[directory] ? { ...previous, [directory]: '' } : previous); });
-        } catch (reason) { if (active) setErrors(previous => ({ ...previous, [directory]: asError(reason).message })); }
-      }
-    })(); }, localRevision ? 400 : 150);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [repository.path, revision, retry, localRevision, visible, locked, wanted, query]);
   const searchKey = JSON.stringify([repository.path, revision, localRevision, retry, query, options]);
   useEffect(() => {
     setSearchCollapsed({});
@@ -105,27 +76,109 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     }
     return result;
   }, [query, children, currentResult]);
-  const toggle = (path: string) => query ? setSearchCollapsed(previous => ({ ...previous, [path]: !previous[path] })) : onToggle(path);
-  const readError = (message: string) => <p className="panel-hint" role="alert">{message} <button className="text-button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>;
-  const renderChildren = (directory: string, depth: number): ReactNode => {
-    if (!displayedChildren) return null;
-    const entries = displayedChildren.get(directory)?.filter(entry => options.includeIgnored || !entry.ignored);
-    if (!entries) return null;
-    if (!entries.length) return <p className="panel-hint">此目录为空。</p>;
-    return entries.map((item) => {
-      const status = statuses.get(item.path) ?? '';
-      const entry = { ...item, status, canCompare: !item.directory && item.canIgnore && (status === 'A' || status === 'M' || status === '?') };
-      const expanded = entry.expandable && (query ? !searchCollapsed[entry.path] : collapsed[entry.path] === false);
-      return <div role="treeitem" key={entry.path} aria-expanded={entry.expandable ? expanded : undefined} aria-selected={selected === entry.path}>
-        <button className={`directory-entry ${entry.ignored ? 'ignored' : ''} ${selected === entry.path ? 'selected' : ''}`} style={{ paddingLeft: 7 + depth * 16 }} title={`${entry.path}${entry.ignored ? '\n已忽略' : ''}${entry.directory && !entry.expandable ? '\n链接或独立仓库，不能展开' : ''}`}
-          disabled={locked} onContextMenu={(event) => menu(event, entry)} onClick={() => { if (entry.expandable) toggle(entry.path); else if (!entry.directory) { setSelected(entry.path); onOpen(entry); } }}
-          onKeyDown={(event) => { if (entry.expandable && (event.key === 'ArrowLeft' && expanded || event.key === 'ArrowRight' && !expanded)) { event.preventDefault(); toggle(entry.path); } }}>
-          {entry.expandable ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : <span className="tree-arrow-spacer" />}
-          {entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}<span className={`ellipsis ${status ? `directory-status status-${status}` : ''}`}>{entry.name}</span>{entry.ignored && !status ? <span className="directory-ignored-label">已忽略</span> : <span className={`file-status status-${status}`}>{status}</span>}
-        </button>
-        {expanded && <div role="group">{(entry.readError || !query && errors[entry.path]) && readError(entry.readError || errors[entry.path])}{renderChildren(entry.path, depth + 1)}</div>}
+  const priority = useRef<string | null>(null);
+  const toggle = (path: string) => {
+    if (query) setSearchCollapsed(previous => ({ ...previous, [path]: !previous[path] }));
+    else { priority.current = path; onToggle(path); }
+  };
+  const readError = (message: string) => <p className="panel-hint" role="alert"><span title={message}>{message}</span> <button className="text-button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>;
+  const expanded = query ? !searchCollapsed[''] : collapsed[''] !== true;
+  const { rows, wanted } = useMemo(() => {
+    const rows: DirectoryRow[] = [];
+    const directories: string[] = [];
+    const visit = (directory: string, depth: number, error?: string) => {
+      if (!query) directories.push(directory);
+      if (error) rows.push({ parent: directory, depth, error });
+      const children = displayedChildren?.get(directory);
+      if (!children) return;
+      const entries = options.includeIgnored ? children : children.filter(entry => !entry.ignored);
+      if (!entries.length && !error) rows.push({ parent: directory, depth });
+      entries.forEach((item, index) => {
+        const open = item.expandable && (query ? !searchCollapsed[item.path] : collapsed[item.path] === false);
+        rows.push({ item, depth, expanded: open, position: index + 1, count: entries.length });
+        if (open) visit(item.path, depth + 1, item.readError || (!query && Object.hasOwn(errors, item.path) ? errors[item.path] : undefined));
+      });
+    };
+    if (expanded) visit('', 1);
+    return { rows, wanted: JSON.stringify(directories) };
+  }, [expanded, displayedChildren, query, options.includeIgnored, searchCollapsed, collapsed, errors]);
+  // The open tree can outgrow the shared LRU. A sibling expansion must not re-read evicted rows.
+  const loaded = useRef(new Set<string>());
+  useEffect(() => { loaded.current.clear(); }, [repository.path, revision, retry, localRevision, visible, locked, query]);
+  useEffect(() => {
+    if (!visible || locked || query) return;
+    let active = true;
+    const directories = new Set<string>(JSON.parse(wanted));
+    for (const directory of loaded.current) {
+      if (!directories.has(directory)) loaded.current.delete(directory);
+    }
+    const update = (directory: string, entries: DirectoryEntry[]) => setChildren(previous =>
+      previous?.get(directory) === entries ? previous : new Map(previous).set(directory, entries));
+    const missing: string[] = [];
+    const refresh: string[] = [];
+    for (const directory of directories) {
+      if (loaded.current.has(directory)) continue;
+      const cached = directoryChildrenCache.peek(directoryCacheKey(repository.path, directory));
+      if (cached) update(directory, cached);
+      if (directory === priority.current) missing.unshift(directory);
+      else if (cached) refresh.push(directory);
+      else missing.push(directory);
+    }
+    priority.current = null;
+    // New folders take priority over revalidating rows already on screen.
+    const queue = missing.concat(refresh);
+    let next = 0;
+    const load = async () => {
+      while (active && next < queue.length) {
+        const directory = queue[next++];
+        try {
+          const entries = await directoryChildrenCache.read(directoryCacheKey(repository.path, directory), `${revision}:${localRevision}:${retry}`,
+            () => api.directoryChildren(repository.path, directory));
+          if (!active) return;
+          loaded.current.add(directory);
+          startTransition(() => {
+            update(directory, entries);
+            setErrors(previous => previous[directory] ? { ...previous, [directory]: '' } : previous);
+          });
+        } catch (reason) { if (active) setErrors(previous => ({ ...previous, [directory]: asError(reason).message })); }
+      }
+    };
+    void load();
+    void load();
+    return () => { active = false; };
+  }, [repository.path, revision, retry, localRevision, visible, locked, wanted, query]);
+
+  const scroll = useRef<HTMLDivElement>(null);
+  const [first, setFirst] = useState(0);
+  const [height, setHeight] = useState(window.innerHeight);
+  useEffect(() => {
+    const element = scroll.current;
+    if (!element || !visible || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => setHeight(element.clientHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible]);
+  const page = Math.ceil(height / rowHeight);
+  const virtual = rows.length > 200;
+  const start = virtual ? Math.max(0, Math.min(first, rows.length - page) - overscan) : 0;
+  const end = virtual ? Math.min(rows.length, start + page + overscan * 2) : rows.length;
+  const renderRow = (row: DirectoryRow) => {
+    if ('parent' in row) {
+      return <div key={`hint:${row.parent}`} className="directory-hint" style={{ paddingLeft: 7 + row.depth * 16 }}>
+        {row.error ? readError(row.error) : <p className="panel-hint">此目录为空。</p>}
       </div>;
-    });
+    }
+    const { item, depth, expanded, position, count } = row;
+    const status = statuses.get(item.path) ?? '';
+    const entry = { ...item, status, canCompare: !item.directory && item.canIgnore && (status === 'A' || status === 'M' || status === '?') };
+    return <div role="treeitem" key={`item:${entry.path}`} aria-level={depth + 1} aria-posinset={position} aria-setsize={count} aria-expanded={entry.expandable ? expanded : undefined} aria-selected={selected === entry.path}>
+      <button className={`directory-entry ${entry.ignored ? 'ignored' : ''} ${selected === entry.path ? 'selected' : ''}`} style={{ paddingLeft: 7 + depth * 16 }} title={`${entry.path}${entry.ignored ? '\n已忽略' : ''}${entry.directory && !entry.expandable ? '\n链接或独立仓库，不能展开' : ''}`}
+        disabled={locked} onContextMenu={(event) => menu(event, entry)} onClick={() => { if (entry.expandable) toggle(entry.path); else if (!entry.directory) { setSelected(entry.path); onOpen(entry); } }}
+        onKeyDown={(event) => { if (entry.expandable && (event.key === 'ArrowLeft' && expanded || event.key === 'ArrowRight' && !expanded)) { event.preventDefault(); toggle(entry.path); } }}>
+        {entry.expandable ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : <span className="tree-arrow-spacer" />}
+        {entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}<span className={`ellipsis ${status ? `directory-status status-${status}` : ''}`}>{entry.name}</span>{entry.ignored && !status ? <span className="directory-ignored-label">已忽略</span> : <span className={`file-status status-${status}`}>{status}</span>}
+      </button>
+    </div>;
   };
   const menu = (event: MouseEvent, entry: DirectoryEntry) => {
     event.preventDefault(); event.stopPropagation();
@@ -139,8 +192,8 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
       { label: '批注（Git Blame）', disabled: entry.directory || !entry.committed, action: () => onBlame(entry) },
     ] });
   };
-  const expanded = query ? !searchCollapsed[''] : collapsed[''] !== true;
-  return <><div className="directory-view" hidden={!visible}>
+  return <><div className="directory-view" hidden={!visible} ref={scroll}
+    onScroll={event => setFirst(virtual ? Math.floor(event.currentTarget.scrollTop / rowHeight) : 0)}>
     <div className="directory-search"><label className="search-field"><Search size={14} /><input aria-label="搜索目录文件" placeholder={options.searchContent ? '搜索文件名或内容…' : '搜索文件名…'} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }} />
       {query && <button className="icon-button" aria-label="清空目录搜索" onClick={() => setQuery('')}><X size={13} /></button>}</label>
       <div className="directory-settings" ref={settings}><button ref={settingsButton} className="icon-button" aria-label="目录搜索设置" title="目录搜索设置" aria-haspopup="dialog" aria-expanded={settingsOpen} disabled={locked} onClick={() => setSettingsOpen(!settingsOpen)}><Settings2 size={15} /></button>
@@ -151,7 +204,11 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     <div className="file-tree" role="tree" aria-label="仓库目录树"><div role="treeitem" aria-expanded={expanded}>
       <button className="file-tree-folder" title={repository.path} aria-label={`文件夹 ${repository.path}`} aria-expanded={expanded} onClick={() => toggle('')}><span>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span><FolderGit2 size={15} /><span className="ellipsis">{repository.path}</span></button>
       {!query && errors[''] && readError(errors[''])}
-      {expanded && <div role="group">{renderChildren('', 1)}</div>}
+      {expanded && <div role="group">
+        {start > 0 && <div style={{ height: start * rowHeight }} />}
+        {rows.slice(start, end).map(renderRow)}
+        {end < rows.length && <div style={{ height: (rows.length - end) * rowHeight }} />}
+      </div>}
     </div></div>}
     {query && currentResult?.result?.incomplete && <p className="panel-hint" role="status">部分目录或文件无法完整读取，搜索结果可能不完整。</p>}
     {visible && context && <ContextMenu state={context} onClose={close} />}

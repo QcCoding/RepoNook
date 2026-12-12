@@ -129,6 +129,19 @@ pub fn search_directory(path: &Path, search: &DirectorySearch) -> AppResult<Dire
     })
 }
 
+fn committed_paths(path: &Path, scope: &str, recursive: bool) -> AppResult<Vec<String>> {
+    let mut args = vec!["ls-tree", "--name-only", "-z"];
+    if recursive {
+        args.push("-r");
+    }
+    // A trailing slash lists the contents of the directory, not the tree itself.
+    let output = raw(Some(path), args.into_iter().chain(["HEAD", "--", scope]))?;
+    if !output.status.success() && !has_head(path) {
+        return Ok(Vec::new());
+    }
+    paths(&checked(output, "无法读取已提交文件")?.stdout)
+}
+
 fn read_directory(
     path: &Path,
     directory: &str,
@@ -144,41 +157,49 @@ fn read_directory(
     if !target.is_dir() || (!directory.is_empty() && target.join(".git").exists()) {
         return Err(AppError::new("只能浏览当前仓库内的普通目录", directory));
     }
-    let scope = if directory.is_empty() { "." } else { directory };
-    let index_records = paths(
-        &run(
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let scope = if prefix.is_empty() { "." } else { &prefix };
+    let (index_output, head_files) = std::thread::scope(|threads| -> AppResult<_> {
+        let committed = threads.spawn(|| committed_paths(path, scope, recursive));
+        let index = run(
             path,
             ["ls-files", "--stage", "-z", "--", scope],
             "无法读取跟踪文件",
-        )?
-        .stdout,
-    )?;
-    let head_files = if has_head(path) {
-        paths(
-            &run(
-                path,
-                ["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", scope],
-                "无法读取已提交文件",
-            )?
-            .stdout,
-        )?
-    } else {
-        Vec::new()
-    };
+        )?;
+        Ok((index, finish_read(committed)?))
+    })?;
+    let index_records = std::str::from_utf8(&index_output.stdout)
+        .map_err(|error| AppError::new("文件名不是有效的 UTF-8", error.to_string()))?;
     let mut index = HashSet::new();
     let mut submodules = HashSet::new();
-    for record in &index_records {
+    for record in index_records.split_terminator('\0') {
         let (header, file) = record
             .split_once('\t')
             .ok_or_else(|| AppError::new("无法解析索引条目", record))?;
-        include_parents(&mut index, file);
+        if recursive {
+            include_parents(&mut index, file);
+        } else if let Some(slash) = file.strip_prefix(&prefix).and_then(|name| name.find('/')) {
+            // ls-files emits descendants too. Retain just the direct child, borrowing the buffer.
+            index.insert(&file[..prefix.len() + slash]);
+            continue;
+        } else {
+            index.insert(file);
+        }
         if header.starts_with("160000 ") {
             submodules.insert(file);
         }
     }
     let mut head = HashSet::new();
     for file in &head_files {
-        include_parents(&mut head, file);
+        if recursive {
+            include_parents(&mut head, file);
+        } else {
+            head.insert(file.as_str());
+        }
     }
     let status: HashMap<_, _> = status
         .iter()
@@ -288,11 +309,12 @@ fn read_children(
 
 fn mark_ignored(path: &Path, entries: &mut [DirectoryEntry]) -> AppResult<()> {
     let mut ignored = HashSet::new();
-    if !entries.is_empty() {
+    if entries.iter().any(|entry| !entry.tracked) {
         // check-ignore treats input as literal paths and rejects pathspec magic.
         // NUL stdin preserves tabs/newlines and avoids Windows' argument limit.
         let input: Vec<_> = entries
             .iter()
+            .filter(|entry| !entry.tracked)
             .flat_map(|entry| "./".bytes().chain(entry.path.bytes()).chain([0]))
             .collect();
         let mut child = git_command_with_pathspecs(Some(path), false)

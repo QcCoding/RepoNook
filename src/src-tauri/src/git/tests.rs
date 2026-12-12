@@ -705,6 +705,69 @@ fn directory_browsing_includes_ignored_files_and_only_new_or_modified_files_comp
 }
 
 #[test]
+fn single_level_reads_agree_with_a_full_listing_on_index_and_head_boundaries() {
+    let repo = fixture();
+    let path = repo.path();
+    fs::create_dir_all(path.join("src [1]/nested")).unwrap();
+    add_commit(path, "src [1]/nested/base.txt", "base");
+    add_commit(path, "src [1]/removed.txt", "base");
+    run(
+        path,
+        ["rm", "--cached", "--", "src [1]/removed.txt"],
+        "untrack",
+    )
+    .unwrap();
+    fs::write(path.join("src [1]/nested/staged.txt"), "new").unwrap();
+    stage(path, &["src [1]/nested/staged.txt".into()], false).unwrap();
+    fs::write(path.join(".gitignore"), "src*/\n").unwrap();
+    fs::write(path.join("src [1]/nested/ignored.txt"), "ignored").unwrap();
+
+    let listing = directory_listing(path).unwrap();
+    for directory in ["", "src [1]", "src [1]/nested"] {
+        let direct = directory_children(path, directory).unwrap();
+        let expected: Vec<_> = listing
+            .iter()
+            .filter(|entry| {
+                entry.path.rsplit_once('/').map_or("", |(parent, _)| parent) == directory
+            })
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&direct).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+    }
+    let entry = |name: &str| listing.iter().find(|entry| entry.name == name).unwrap();
+    assert!(entry("nested").tracked && entry("nested").committed && !entry("nested").ignored);
+    assert!(entry("staged.txt").tracked && !entry("staged.txt").committed);
+    assert!(!entry("removed.txt").tracked && entry("removed.txt").committed);
+    assert!(entry("ignored.txt").ignored);
+}
+
+#[test]
+fn repository_reads_operation_markers_from_the_selected_worktree() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "base", "base");
+    let linked = tempdir().unwrap();
+    let other = linked.path();
+    run(
+        path,
+        ["worktree", "add", "--detach", other.to_str().unwrap()],
+        "worktree",
+    )
+    .unwrap();
+    let todo = optional(other, &["rev-parse", "--git-path", "sequencer/todo"]);
+    let todo = other.join(todo);
+    fs::create_dir_all(todo.parent().unwrap()).unwrap();
+    fs::write(todo, "revert abc1234 subject\n").unwrap();
+    assert_eq!(
+        repository(other).unwrap().operation.as_deref(),
+        Some("revert")
+    );
+    assert!(repository(path).unwrap().operation.is_none());
+}
+
+#[test]
 fn directory_listing_preloads_nested_and_ignored_entries_with_repository_boundaries() {
     let repo = fixture();
     let path = repo.path();

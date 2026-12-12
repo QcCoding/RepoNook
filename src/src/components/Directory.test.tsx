@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Directory } from './Directory';
 import { api } from '../lib/api';
+import { LocalUpdateContext } from '../lib/local-updates';
 import { directoryChildrenCache } from '../lib/secondary-cache';
 import type { DirectoryEntry, DirectorySearchResult, Repository } from '../types';
 
@@ -22,6 +23,65 @@ beforeEach(() => {
   vi.mocked(api.searchDirectory).mockResolvedValue({ entries: [folder, match], incomplete: false });
 });
 afterEach(cleanup);
+
+describe('directory loading', () => {
+  it('loads a newly expanded folder immediately even while the root is refreshing', async () => {
+    const tree = (revision: number, collapsed: boolean) =>
+      <LocalUpdateContext.Provider value={revision}><Directory {...props} collapsed={{ src: collapsed }} /></LocalUpdateContext.Provider>;
+    const view = render(tree(0, true));
+    await screen.findByText('other.txt');
+    let finish!: (entries: DirectoryEntry[]) => void;
+    vi.mocked(api.directoryChildren).mockImplementation(async (_, directory) => {
+      if (directory === 'src') return [match];
+      return new Promise(resolve => { finish = resolve; });
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => view.rerender(tree(1, true)));
+      expect(finish).toBeTypeOf('function');
+      await act(async () => view.rerender(tree(1, false)));
+      expect(screen.getByText('中文.txt')).toBeTruthy();
+      expect(screen.getByText('other.txt')).toBeTruthy();
+      expect(api.directoryChildren).toHaveBeenCalledTimes(3);
+      await act(async () => finish([folder]));
+      expect(screen.queryByText('other.txt')).toBeNull();
+      expect(screen.getByText('中文.txt')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps expanded levels current even when there are more folders than shared cache slots', async () => {
+    const folders = Array.from({ length: 151 }, (_, i) => entry(`folder-${i}`, { directory: true, expandable: true }));
+    const collapsed = Object.fromEntries(folders.slice(0, 150).map(folder => [folder.path, false]));
+    vi.mocked(api.directoryChildren).mockImplementation(async (_, directory) =>
+      directory ? [entry(`${directory}/file.txt`)] : folders);
+    const view = render(<Directory {...props} collapsed={collapsed} />);
+    await waitFor(() => expect(api.directoryChildren).toHaveBeenCalledTimes(151));
+    vi.mocked(api.directoryChildren).mockClear();
+    await act(async () => view.rerender(<Directory {...props} collapsed={{ ...collapsed, 'folder-150': false }} />));
+    expect(vi.mocked(api.directoryChildren).mock.calls).toEqual([['repo', 'folder-150']]);
+  });
+
+  it('windows wide folders and keeps the last file and folder keyboard controls usable', async () => {
+    const files = Array.from({ length: 2160 }, (_, i) => entry(`src/file-${i}.ts`));
+    vi.mocked(api.directoryChildren).mockImplementation(async (_, directory) => directory ? files : [folder]);
+    const { container } = render(<Directory {...props} collapsed={{ src: false }} />);
+    const first = await screen.findByText('file-0.ts');
+    expect(first.closest('[role="treeitem"]')?.getAttribute('aria-level')).toBe('3');
+    expect(container.querySelectorAll('.directory-entry').length).toBeLessThan(100);
+    expect(screen.queryByText('file-2159.ts')).toBeNull();
+    const scroll = container.querySelector('.directory-view')!;
+    fireEvent.scroll(scroll, { target: { scrollTop: 2160 * 28 } });
+    expect(screen.queryByText('file-0.ts')).toBeNull();
+    fireEvent.click(screen.getByText('file-2159.ts'));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ path: 'src/file-2159.ts' }));
+    fireEvent.scroll(scroll, { target: { scrollTop: 0 } });
+    fireEvent.keyDown(screen.getByText('src'), { key: 'ArrowLeft' });
+    expect(onToggle).toHaveBeenCalledWith('src');
+    expect(api.directoryChildren).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('directory file search', () => {
   it('defaults to filename search, hides ignored entries and opens matches from collapsed folders', async () => {
