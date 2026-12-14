@@ -1,0 +1,10 @@
+global using Avalonia;
+global using Avalonia.Controls;
+global using Avalonia.Input;
+global using Avalonia.Layout;
+global using Avalonia.Media;
+global using Avalonia.Threading;
+global using RepoNook.Core.Models;
+global using RepoNook.Git;
+global using RepoNook.Desktop.Controls;
+global using RepoNook.Desktop.ViewModels;

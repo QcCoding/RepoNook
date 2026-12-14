@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>RepoNook</AssemblyName>
+    <RootNamespace>RepoNook.Desktop</RootNamespace>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Assets/icon.ico</ApplicationIcon>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/**" />
+    <None Update="Lucide.LICENSE.txt;ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Terminal.Avalonia" />
+    <PackageReference Include="Avalonia.AvaloniaEdit" />
+    <PackageReference Include="Markdig" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="Soenneker.Libavif.Windows" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+    <None Include="$(PkgSoenneker_Libavif_Windows)/contentFiles/any/any/Resources/win-x64/libavif/avifdec.exe;$(PkgSoenneker_Libavif_Windows)/contentFiles/any/any/Resources/win-x64/libavif/LICENSE.libavif"
+          Link="libavif/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+    <ProjectReference Include="../RepoNook.Core/RepoNook.Core.csproj" />
+    <ProjectReference Include="../RepoNook.Git/RepoNook.Git.csproj" />
+    <ProjectReference Include="../RepoNook.Platform/RepoNook.Platform.csproj" />
+  </ItemGroup>
+</Project>

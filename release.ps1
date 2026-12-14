@@ -8,114 +8,106 @@ param(
 $ErrorActionPreference = 'Stop'
 $stamp = $BuildTime.ToString('yyMMddHH', [Globalization.CultureInfo]::InvariantCulture)
 $releaseVersion = "1.0.0.$stamp"
-# Tauri requires SemVer. Non-numeric metadata also avoids overflowing Windows'
-# 16-bit native version fields; release filenames retain the requested version.
-$tauriVersion = "1.0.0+build.$stamp"
-$projectPath = Join-Path $PSScriptRoot 'src'
 $outputPath = Join-Path $PSScriptRoot "artifacts/$releaseVersion"
-
+$source = 'src'
+$desktop = Join-Path $PSScriptRoot "$source/RepoNook.Desktop/RepoNook.Desktop.csproj"
+$rid = 'win-x64'
+$name = "RepoNook_${releaseVersion}_x64"
+$portable = Join-Path $outputPath $name
+$installer = Join-Path $outputPath "$name-setup.exe"
+$zip = Join-Path $outputPath "$name.zip"
 if ($DryRun) {
     [pscustomobject]@{
         Version = $releaseVersion
-        TauriVersion = $tauriVersion
         BuildTime = $BuildTime.ToString('o')
+        Project = $desktop
+        Target = $rid
+        NativeAot = $true
         OutputDirectory = $outputPath
+        Portable = $zip
         Bundle = if ($NoBundle) { 'none' } else { 'nsis' }
     }
     return
 }
-
-if ($env:OS -ne 'Windows_NT') { throw 'This release script builds Windows executables and NSIS installers.' }
-
-function Test-NodeVersion([string]$Executable) {
-    $versionText = & $Executable --version
-    $version = $null
-    if ($LASTEXITCODE -ne 0 -or ![version]::TryParse(($versionText -replace '^v', ''), [ref]$version)) {
-        return $false
-    }
-    return ($version.Major -eq 22 -and $version -ge [version]'22.22.2') -or
-        ($version.Major -eq 24 -and $version -ge [version]'24.15.0') -or
-        $version.Major -ge 26
+if ($env:OS -ne 'Windows_NT') { throw 'Use Windows with the .NET SDK and the MSVC desktop C++ workload.' }
+if (!$NoBundle) {
+    $command = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    $candidates = @(
+        if ($command) { $command.Source }
+        if ($env:REPONOOK_NSIS) { $env:REPONOOK_NSIS }
+        "$env:ProgramFiles\NSIS\makensis.exe"
+        "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+        "$PSScriptRoot\.local\NSIS\makensis.exe"
+    )
+    $nsis = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$nsis) { throw 'Install NSIS 3 or use -NoBundle.' }
 }
-
-$systemNode = Get-Command node.exe -ErrorAction SilentlyContinue
-$nodeCandidates = @(
-    if ($systemNode) { $systemNode.Source }
-    Get-ChildItem -Path (Join-Path $PSScriptRoot '.local/node-v*-win-*/node.exe') -File -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty FullName
-)
-$nodePath = $nodeCandidates | Where-Object { Test-NodeVersion $_ } | Select-Object -First 1
-if (!$nodePath) { throw 'Install Node.js 22.22.2+, 24.15.0+, or 26+ (see src/package.json engines).' }
-$npmPath = Join-Path (Split-Path -Parent $nodePath) 'npm.cmd'
-if (!(Test-Path -LiteralPath $npmPath)) { throw "npm.cmd not found next to $nodePath" }
-foreach ($command in @('cargo', 'rustc', 'git')) {
-    if (!(Get-Command $command -ErrorAction SilentlyContinue)) { throw "$command is required. Install it and reopen PowerShell." }
-}
-
-$originalPath = $env:PATH
-$configPath = Join-Path ([IO.Path]::GetTempPath()) ("reponook-release-{0}.json" -f [guid]::NewGuid())
-Push-Location -LiteralPath $projectPath
+$stage = Join-Path $PSScriptRoot ('.local/publish-' + [guid]::NewGuid().ToString('N'))
+$nativeVersion = "1.0.$($stamp.Substring(0,4)).$($stamp.Substring(4))"
 try {
-    $env:PATH = (Split-Path -Parent $nodePath) + [IO.Path]::PathSeparator + $originalPath
-    $rustInfo = & rustc -vV
-    if ($LASTEXITCODE -ne 0) { throw "rustc failed (exit code $LASTEXITCODE)." }
-    $target = ($rustInfo | Where-Object { $_ -match '^host: ' }) -replace '^host: ', ''
-    if (!$target -or $target -notmatch '-windows-') { throw "Unsupported release target: $target" }
-    $architecture = ($target -split '-')[0]
-    $metadataText = & cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1
-    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit code $LASTEXITCODE)." }
-    $metadata = $metadataText | ConvertFrom-Json
-    $package = $metadata.packages | Where-Object { $_.name -eq 'reponook-desktop' }
-    $binary = $package.targets | Where-Object { $_.kind -contains 'bin' } | Select-Object -First 1
-    if (!$binary) { throw 'Cannot find the desktop binary in Cargo metadata.' }
-    $buildPath = Join-Path $metadata.target_directory "$target/release"
-
-    if (!(Test-Path -LiteralPath 'node_modules/.bin/tauri.cmd') -or
-        !(Test-Path -LiteralPath 'node_modules/.bin/vite.cmd')) {
-        Write-Host 'Installing frontend dependencies...'
-        & $npmPath ci
-        if ($LASTEXITCODE -ne 0) { throw "npm ci failed (exit code $LASTEXITCODE)." }
+    & dotnet publish $desktop -c Release -r $rid -p:PublishAot=true -p:StripSymbols=true -p:IlcGenerateStackTraceData=true "-p:FileVersion=$nativeVersion" "-p:InformationalVersion=$releaseVersion" -o $stage
+    if ($LASTEXITCODE -ne 0) { throw "Native AOT publish failed ($LASTEXITCODE)." }
+    foreach ($file in @('RepoNook.exe','libSkiaSharp.dll','libHarfBuzzSharp.dll','pdfium.dll','conpty/x64/conpty.dll','conpty/x64/OpenConsole.exe','libavif/avifdec.exe','libavif/LICENSE.libavif')) {
+        if (!(Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) { throw "Missing $file in Native AOT publish." }
     }
-
-    $config = @{ version = $tauriVersion } | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
-    $buildArgs = @('run', 'tauri', '--', 'build', '--ci', '--target', $target, '--config', $configPath)
-    if ($NoBundle) { $buildArgs += '--no-bundle' } else { $buildArgs += @('--bundles', 'nsis') }
-    Write-Host "Building RepoNook $releaseVersion ($target) using $nodePath"
-    & $npmPath @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit code $LASTEXITCODE)." }
-
-    $executable = Join-Path $buildPath "$($binary.name).exe"
-    if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Built executable not found: $executable" }
-    $installer = $null
+    $null = New-Item -ItemType Directory -Path $outputPath -Force
+    $distribution = Join-Path $stage $name
+    $null = New-Item -ItemType Directory -Path "$distribution/conpty/x64" -Force
+    Get-ChildItem -LiteralPath $stage -File | Where-Object Extension -ne '.pdb' |
+        Copy-Item -Destination $distribution
+    Copy-Item -Path "$stage/conpty/x64/*" -Destination "$distribution/conpty/x64"
+    Copy-Item -LiteralPath "$stage/libavif" -Destination $distribution -Recurse
+    $assets = Get-Content -Raw -Encoding UTF8 -LiteralPath "$PSScriptRoot/$source/RepoNook.Desktop/obj/project.assets.json" | ConvertFrom-Json
+    $notices = Join-Path $distribution 'ThirdPartyNotices.txt'
+    $seen = @{}
+    foreach ($library in $assets.libraries.PSObject.Properties.Value) {
+        if ($library.path -notmatch '^(skiasharp.nativeassets.win32|harfbuzzsharp.nativeassets.win32|communitytoolkit.mvvm|microsoft.netcore.app.runtime.win-x64)/') { continue }
+        foreach ($entry in $library.files | Where-Object { $_ -match '^THIRD-?PARTY-?NOTICES.txt$' }) {
+            foreach ($folder in $assets.packageFolders.PSObject.Properties.Name) {
+                $path = Join-Path $folder "$($library.path)/$entry"
+                if (!(Test-Path -LiteralPath $path)) { continue }
+                $hash = (Get-FileHash -LiteralPath $path).Hash
+                if (!$seen[$hash]) {
+                    [IO.File]::AppendAllText($notices, [Environment]::NewLine + [IO.File]::ReadAllText($path), [Text.UTF8Encoding]::new($false))
+                    $seen[$hash] = $true
+                }
+                break
+            }
+        }
+    }
+    $smoke = Start-Process -FilePath "$distribution/RepoNook.exe" -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
+    $null = $smoke.Handle
+    if (!$smoke.WaitForExit(30000)) { $smoke.Kill(); throw 'Native AOT startup timed out.' }
+    if ($smoke.ExitCode -ne 0) { throw "Native AOT startup failed ($($smoke.ExitCode))." }
+    Compress-Archive -LiteralPath $distribution -DestinationPath $zip -Force
+    $files = @("$name.zip")
     if (!$NoBundle) {
-        $installers = @(Get-ChildItem -LiteralPath (Join-Path $buildPath 'bundle/nsis') -File |
-            Where-Object { $_.Name -like "*_${tauriVersion}_*-setup.exe" })
-        if ($installers.Count -ne 1) { throw "Expected one NSIS installer for $tauriVersion, found $($installers.Count)." }
-        $installer = $installers[0]
+        & $nsis '/V2' "/DVERSION=$releaseVersion" "/DPAYLOAD=$distribution" "/DOUTPUT=$installer" "/DAPPICON=$PSScriptRoot\$source\RepoNook.Desktop\Assets\icon.ico" "$PSScriptRoot\$source\installer\RepoNook.nsi"
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $installer)) { throw 'NSIS installer creation failed.' }
+        $files += "$name-setup.exe"
     }
-
-    New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
-    $files = @("RepoNook_${releaseVersion}_${architecture}.exe")
-    Copy-Item -LiteralPath $executable -Destination (Join-Path $outputPath $files[0]) -Force
-    if ($installer) {
-        $files += "RepoNook_${releaseVersion}_${architecture}-setup.exe"
-        Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $outputPath $files[1]) -Force
-    }
+    $null = New-Item -ItemType Directory -Path $portable -Force
+    Copy-Item -Path "$distribution/*" -Destination $portable -Recurse -Force
+    $files += "$name/RepoNook.exe"
     $manifest = [ordered]@{
         version = $releaseVersion
-        tauriVersion = $tauriVersion
         buildTime = $BuildTime.ToString('o')
-        target = $target
+        target = $rid
+        nativeAot = $true
         files = @($files | ForEach-Object {
             [ordered]@{ name = $_; sha256 = (Get-FileHash -LiteralPath (Join-Path $outputPath $_) -Algorithm SHA256).Hash }
         })
     } | ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText((Join-Path $outputPath 'release.json'), $manifest, [Text.UTF8Encoding]::new($false))
-    Write-Host "Release ready: $outputPath"
+    Write-Host "Native AOT release ready: $outputPath"
 }
 finally {
-    $env:PATH = $originalPath
-    Pop-Location
-    if (Test-Path -LiteralPath $configPath) { Remove-Item -LiteralPath $configPath -Force }
+    if (Test-Path -LiteralPath $stage) {
+        $actual = (Resolve-Path -LiteralPath $stage).Path
+        $expected = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '.local')) + '\publish-'
+        if ($actual.StartsWith($expected, [StringComparison]::OrdinalIgnoreCase) -and
+            $actual.Substring($expected.Length) -match '^[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $actual -Recurse -Force
+        }
+    }
 }

@@ -1,34 +1,35 @@
-# Rust 构建产物
-/target/
-/src-tauri/target/
-/src-tauri/gen/
+# .NET 构建与测试
+**/bin/
+**/obj/
+**/TestResults/
+*.pdb
+.vs/
+
+# 打包与本地工具
+/artifacts/
+/.local/
+/coverage/
+
+# 从 main 切换分支时保留的本机构建缓存
+/src/node_modules/
+/src/dist/
+/src/coverage/
 /src/src-tauri/target/
 /src/src-tauri/gen/
-**/*.rs.bk
-*.pdb
-
-# 打包与分发产物
-/dist/
-/artifacts/
-/node_modules/
-/src/dist/
-/src/node_modules/
-/src/coverage/
-*.tsbuildinfo
-/coverage/
-/.local/
+/src/*.tsbuildinfo
 
 # IDE / 编辑器
 .idea/
 .vscode/
 *.iml
 *.swp
+.codex
 
 # 系统文件
 Thumbs.db
 desktop.ini
 .DS_Store
-.codex
+
 # 本地临时文件
 *.tmp
 *.log

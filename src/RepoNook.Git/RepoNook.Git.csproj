@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../RepoNook.Core/RepoNook.Core.csproj" />
+  </ItemGroup>
+</Project>

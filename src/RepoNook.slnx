@@ -1,0 +1,11 @@
+<Solution>
+  <Project Path="RepoNook.Core/RepoNook.Core.csproj" />
+  <Project Path="RepoNook.Desktop/RepoNook.Desktop.csproj" />
+  <Project Path="RepoNook.Git/RepoNook.Git.csproj" />
+  <Project Path="RepoNook.Platform/RepoNook.Platform.csproj" />
+  <Folder Name="/tests/">
+    <Project Path="tests/RepoNook.Core.Tests/RepoNook.Core.Tests.csproj" />
+    <Project Path="tests/RepoNook.Desktop.Tests/RepoNook.Desktop.Tests.csproj" />
+    <Project Path="tests/RepoNook.Git.Tests/RepoNook.Git.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,130 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Editor">#1e1e1e</SolidColorBrush>
+          <SolidColorBrush x:Key="PanelBg">#252526</SolidColorBrush>
+          <SolidColorBrush x:Key="MenuBg">#323233</SolidColorBrush>
+          <SolidColorBrush x:Key="InputBg">#333337</SolidColorBrush>
+          <SolidColorBrush x:Key="Rule">#3b3b3f</SolidColorBrush>
+          <SolidColorBrush x:Key="Ink">#d4d4d4</SolidColorBrush>
+          <SolidColorBrush x:Key="Muted">#a0a0a8</SolidColorBrush>
+          <SolidColorBrush x:Key="Brand">#b58aff</SolidColorBrush>
+          <SolidColorBrush x:Key="Selected">#353044</SolidColorBrush>
+          <SolidColorBrush x:Key="Green">#86c995</SolidColorBrush>
+          <SolidColorBrush x:Key="Red">#ed9696</SolidColorBrush>
+          <SolidColorBrush x:Key="Added">#21382a</SolidColorBrush>
+          <SolidColorBrush x:Key="Removed">#422829</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Editor">#ffffff</SolidColorBrush>
+          <SolidColorBrush x:Key="PanelBg">#f5f5f7</SolidColorBrush>
+          <SolidColorBrush x:Key="MenuBg">#f0f0f3</SolidColorBrush>
+          <SolidColorBrush x:Key="InputBg">#ffffff</SolidColorBrush>
+          <SolidColorBrush x:Key="Rule">#d4d4de</SolidColorBrush>
+          <SolidColorBrush x:Key="Ink">#34343c</SolidColorBrush>
+          <SolidColorBrush x:Key="Muted">#62626f</SolidColorBrush>
+          <SolidColorBrush x:Key="Brand">#7950ac</SolidColorBrush>
+          <SolidColorBrush x:Key="Selected">#eee5fb</SolidColorBrush>
+          <SolidColorBrush x:Key="Green">#2f764a</SolidColorBrush>
+          <SolidColorBrush x:Key="Red">#ad353a</SolidColorBrush>
+          <SolidColorBrush x:Key="Added">#def1dc</SolidColorBrush>
+          <SolidColorBrush x:Key="Removed">#fce4e2</SolidColorBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Styles.Resources>
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource Editor}"/>
+    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+    <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI, sans-serif"/>
+    <Setter Property="FontSize" Value="13"/>
+  </Style>
+  <Style Selector="Button">
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="3"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Button.icon"><Setter Property="Padding" Value="5"/></Style>
+  <Style Selector="Button.section">
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="MinHeight" Value="34"/>
+  </Style>
+  <Style Selector="Button.selected">
+    <Setter Property="Foreground" Value="{DynamicResource Brand}"/>
+    <Setter Property="Background" Value="{DynamicResource Selected}"/>
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="Background" Value="#007acc"/>
+    <Setter Property="Padding" Value="14,5"/>
+  </Style>
+  <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="#146ba6"/>
+    <Setter Property="Foreground" Value="White"/>
+  </Style>
+  <Style Selector="Button.close:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="#bf343f"/>
+  </Style>
+  <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="{DynamicResource Muted}"/></Style>
+  <Style Selector="TextBlock.heading"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="10,7"/></Style>
+  <Style Selector="TextBox">
+    <Setter Property="MinHeight" Value="27"/>
+    <Setter Property="Padding" Value="7,3"/>
+    <Setter Property="Background" Value="{DynamicResource InputBg}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Rule}"/>
+    <Setter Property="CornerRadius" Value="3"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="ComboBox">
+    <Setter Property="MinHeight" Value="27"/>
+    <Setter Property="Padding" Value="7,3"/>
+    <Setter Property="Background" Value="{DynamicResource InputBg}"/>
+  </Style>
+  <Style Selector="ListBox">
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="ListBoxItem">
+    <Setter Property="MinHeight" Value="26"/>
+    <Setter Property="Padding" Value="8,2"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Selected}"/>
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ Rectangle"><Setter Property="IsVisible" Value="False"/></Style>
+  <Style Selector="ListBox.graph ListBoxItem">
+    <Setter Property="Height" Value="34"/>
+    <Setter Property="Padding" Value="7,0"/>
+    <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+  </Style>
+  <Style Selector="GridSplitter"><Setter Property="Background" Value="{DynamicResource Rule}"/></Style>
+  <Style Selector="GridSplitter:pointerover"><Setter Property="Background" Value="{DynamicResource Brand}"/></Style>
+  <Style Selector="Menu"><Setter Property="Background" Value="Transparent"/></Style>
+  <Style Selector="CheckBox"><Setter Property="MinHeight" Value="26"/></Style>
+  <Style Selector="Border.notification">
+    <Setter Property="Background" Value="{DynamicResource PanelBg}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Red}"/>
+  </Style>
+  <Style Selector="Button.link">
+    <Setter Property="Foreground" Value="{DynamicResource Brand}"/>
+    <Setter Property="Padding" Value="0"/>
+  </Style>
+  <Style Selector="Border.bar">
+    <Setter Property="Background" Value="{DynamicResource PanelBg}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Rule}"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+  </Style>
+  <Style Selector="Border.group">
+    <Setter Property="Background" Value="{DynamicResource MenuBg}"/>
+    <Setter Property="Padding" Value="8,2"/>
+  </Style>
+</Styles>

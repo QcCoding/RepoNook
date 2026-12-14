@@ -1,0 +1,326 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:RepoNook.Desktop.Controls" xmlns:m="using:RepoNook.Core.Models"
+        xmlns:vm="using:RepoNook.Desktop.ViewModels" x:Class="RepoNook.Desktop.Views.MainWindow"
+        x:DataType="vm:WorkbenchViewModel" Title="{Binding Title}" Icon="/Assets/icon.ico"
+        Width="1480" Height="940" MinWidth="1050" MinHeight="680" WindowDecorations="None" WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="37,43,*,25">
+    <Border Background="{DynamicResource MenuBg}">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,15,0" Spacing="8">
+          <Image Source="/Assets/128x128.png" Width="21" Height="21"/>
+          <TextBlock Text="RepoNook" FontWeight="Bold" VerticalAlignment="Center" FontSize="14"/>
+        </StackPanel>
+        <Menu Grid.Column="1" VerticalAlignment="Center" x:Name="MainMenu" AutomationProperties.Name="主菜单"/>
+        <Border Grid.Column="2" x:Name="TitleArea" Background="Transparent"/>
+        <StackPanel Grid.Column="3" VerticalAlignment="Center" Orientation="Horizontal">
+          <Button x:Name="ThemeSwitch" ToolTip.Tip="切换主题" Classes="icon"><c:Icon Glyph="sun" VerticalAlignment="Center"/></Button>
+          <Button x:Name="Minimize" ToolTip.Tip="最小化" Width="42" Height="36" Classes="icon"><c:Icon Glyph="minus" VerticalAlignment="Center"/></Button>
+          <Button x:Name="Maximize" ToolTip.Tip="最大化" Width="42" Height="36" Classes="icon"><c:Icon Glyph="square" VerticalAlignment="Center"/></Button>
+          <Button x:Name="Exit" ToolTip.Tip="关闭窗口" Width="44" Height="36" Classes="close"><c:Icon Glyph="x" VerticalAlignment="Center"/></Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Border Grid.Row="1" Classes="bar" Padding="8,0">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+        <Button x:Name="RepoSelect" AutomationProperties.Name="选择仓库" ToolTip.Tip="{Binding RepoTip}" IsEnabled="{Binding !Locked}" VerticalAlignment="Center">
+          <Grid ColumnDefinitions="20,*,16" Width="189">
+            <c:Icon Glyph="folder-git-2" Foreground="{DynamicResource Brand}"/>
+            <TextBlock Grid.Column="1" Text="{Binding RepoName}" Margin="5,0" TextTrimming="CharacterEllipsis"/>
+            <c:Icon Grid.Column="2" Glyph="chevron-down"/>
+          </Grid>
+        </Button>
+        <Popup x:Name="RepositoryPopup" Placement="BottomEdgeAlignedLeft" PlacementTarget="{Binding #RepoSelect}"
+               VerticalOffset="6" IsLightDismissEnabled="True" OverlayDismissEventPassThrough="False">
+          <Border x:Name="RepositoryDropdown" AutomationProperties.Name="切换仓库" Width="380"
+                  Padding="0,5" BorderThickness="1" CornerRadius="4" BorderBrush="{DynamicResource Rule}" Background="{DynamicResource MenuBg}">
+            <StackPanel Spacing="5">
+              <Grid ColumnDefinitions="*,Auto" Margin="11,4">
+                <TextBlock FontWeight="SemiBold" Text="最近仓库"/>
+                <TextBlock Grid.Column="1" x:Name="RecentCount" Classes="muted"/>
+              </Grid>
+              <TextBox x:Name="RepositoryFilter" AutomationProperties.Name="筛选最近仓库" PlaceholderText="仓库名称或路径" Margin="10,0"/>
+              <TextBlock x:Name="NoMatches" Classes="muted" Margin="12,6" Text="没有匹配的仓库"/>
+              <ScrollViewer MaxHeight="390" x:Name="RepositoryScroll"><StackPanel x:Name="RepositoryItems"/></ScrollViewer>
+              <TextBlock x:Name="NoRepositories" Classes="muted" Margin="12,6" Text="打开的仓库会显示在这里。"/>
+              <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Rule}" Padding="3,4,3,0">
+                <Button x:Name="OpenOtherRepository" Classes="section" IsEnabled="{Binding !Locked}">
+                  <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Glyph="folder-open"/><TextBlock Text="打开其他仓库"/></StackPanel>
+                </Button>
+              </Border>
+            </StackPanel>
+          </Border>
+        </Popup>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsEnabled="{Binding Online}">
+          <Border Width="1" Background="{DynamicResource Rule}" Margin="3,2,6,2"/>
+          <Button x:Name="Fetch"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="download" VerticalAlignment="Center"/><TextBlock Text="获取" VerticalAlignment="Center"/></StackPanel></Button><Button x:Name="Pull"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="arrow-down-to-line" VerticalAlignment="Center"/><TextBlock Text="拉取" VerticalAlignment="Center"/><TextBlock x:Name="BehindCount" VerticalAlignment="Center" FontWeight="Bold"/></StackPanel></Button><Button x:Name="Push" IsEnabled="{Binding CanPush}"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="arrow-up-from-line" VerticalAlignment="Center"/><TextBlock Text="推送" VerticalAlignment="Center"/><TextBlock x:Name="AheadCount" VerticalAlignment="Center" FontWeight="Bold"/></StackPanel></Button>
+        </StackPanel>
+        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Spacing="5" IsEnabled="{Binding CanManage}">
+          <ComboBox x:Name="RemoteBox" AutomationProperties.Name="推送目标" Width="154" PlaceholderText="无推送目标" VerticalAlignment="Center" IsEnabled="{Binding Online}"/>
+          <Button x:Name="RemoteSettings" ToolTip.Tip="远程库与凭据" Classes="icon"><c:Icon Glyph="settings-2" VerticalAlignment="Center"/></Button>
+        </StackPanel>
+        <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4" IsVisible="{Binding Open}">
+          <Border Width="1" Background="{DynamicResource Rule}" Margin="5,2"/>
+          <Button x:Name="LeftButton" ToolTip.Tip="切换分支面板" Classes="icon"><c:Icon Glyph="panel-left" VerticalAlignment="Center"/></Button><Button x:Name="BottomButton" ToolTip.Tip="切换底部面板" Classes="icon"><c:Icon Glyph="panel-bottom" VerticalAlignment="Center"/></Button><Button x:Name="RightButton" ToolTip.Tip="切换变更面板" Classes="icon"><c:Icon Glyph="panel-right" VerticalAlignment="Center"/></Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="2" IsVisible="{Binding !Open}" RowDefinitions="34,*">
+      <Border Classes="bar">
+        <Border HorizontalAlignment="Left" BorderBrush="{DynamicResource Brand}" BorderThickness="0,2,0,0" Background="{DynamicResource Editor}" Padding="14,0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="7"><c:Icon Glyph="history"/><TextBlock Text="欢迎"/></StackPanel>
+        </Border>
+      </Border>
+      <Grid Grid.Row="1" RowDefinitions="Auto,Auto" Width="806" VerticalAlignment="Center" Margin="0,0,0,62">
+        <StackPanel Orientation="Horizontal" Spacing="14" Margin="0,0,0,33">
+          <Image Source="/Assets/128x128.png" Width="42" Height="42"/>
+          <TextBlock Text="RepoNook" FontSize="28" FontWeight="Bold" VerticalAlignment="Center"/>
+          <TextBlock Classes="muted" Text="{Binding Version}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Grid Grid.Row="1" ColumnDefinitions="275,*" IsEnabled="{Binding !Locked}">
+          <StackPanel Spacing="3">
+            <TextBlock Text="开始" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/>
+            <Button x:Name="OpenRepo" Classes="section"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="folder-open" VerticalAlignment="Center" Foreground="{DynamicResource Brand}"/><TextBlock Text="打开本地仓库" VerticalAlignment="Center"/></StackPanel></Button>
+            <Button x:Name="CloneRepo" Classes="section"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="download" VerticalAlignment="Center" Foreground="{DynamicResource Brand}"/><TextBlock Text="克隆远程仓库" VerticalAlignment="Center"/></StackPanel></Button>
+            <Button x:Name="InitRepo" Classes="section"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="plus" VerticalAlignment="Center" Foreground="{DynamicResource Brand}"/><TextBlock Text="创建 Git 仓库" VerticalAlignment="Center"/></StackPanel></Button>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Spacing="7">
+            <TextBlock Text="最近仓库" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,7"/>
+            <TextBlock Classes="muted" Text="暂无最近打开的仓库" x:Name="EmptyRecent"/>
+            <ScrollViewer MaxHeight="300"><StackPanel x:Name="RecentList"/></ScrollViewer>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Grid>
+    <Grid Grid.Row="2" x:Name="Workspace" IsVisible="{Binding Open}" ColumnDefinitions="232,3,*,3,360">
+      <Grid RowDefinitions="34,Auto,*,29" Background="{DynamicResource PanelBg}" x:Name="LeftPanel">
+        <TextBlock Classes="heading" Text="资源管理器"/>
+        <Grid Grid.Row="1" Margin="9,2,8,8">
+          <TextBox x:Name="BranchSearch" PlaceholderText="筛选分支" AutomationProperties.Name="筛选分支" Padding="24,4,5,4"/>
+          <c:Icon Glyph="search" Margin="5,0" VerticalAlignment="Center" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+        </Grid>
+        <ListBox Grid.Row="2" x:Name="Explorer" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+        <Border Grid.Row="3" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0" Padding="10,0">
+          <TextBlock Text="{Binding Root}" ToolTip.Tip="{Binding Root}" Classes="muted" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        </Border>
+      </Grid>
+      <GridSplitter x:Name="LeftSplit" Grid.Column="1" ResizeDirection="Columns"/>
+      <Grid Grid.Column="2" x:Name="Center" RowDefinitions="*,3,220">
+        <Grid RowDefinitions="34,*">
+          <Border Classes="bar">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+              <StackPanel Orientation="Horizontal" x:Name="TabHeaders" AutomationProperties.Name="文档标签">
+                <Button x:Name="HistoryTab" Height="33"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="history" VerticalAlignment="Center"/><TextBlock Text="提交历史" VerticalAlignment="Center"/></StackPanel></Button>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+          <Grid Grid.Row="1" x:Name="Documents">
+            <Grid RowDefinitions="42,*,Auto" x:Name="HistoryPage" AutomationProperties.Name="提交历史">
+              <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" Margin="10,6" ColumnSpacing="6">
+                <c:Icon Glyph="git-branch" VerticalAlignment="Center"/>
+                <TextBlock x:Name="Scope" Grid.Column="1" MaxWidth="148" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
+                           VerticalAlignment="Center" ToolTip.Tip="{Binding Scope}" Text="{Binding Scope}"/>
+                <TextBlock Grid.Column="2" x:Name="LoadedCount" VerticalAlignment="Center" Classes="muted"/>
+                <TextBlock Grid.Column="3" x:Name="SelectedCount" VerticalAlignment="Center" HorizontalAlignment="Right" Classes="muted"/>
+                <TextBox Grid.Column="4" x:Name="Search" Width="211" AutomationProperties.Name="搜索提交历史" PlaceholderText="搜索提交、作者或编号…" Padding="24,4,5,4"/>
+                <c:Icon Grid.Column="4" Glyph="search" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="5,0" IsHitTestVisible="False"/>
+                <Button x:Name="FilterHistory" ToolTip.Tip="筛选与显示" Grid.Column="5" Classes="icon"><c:Icon Glyph="sliders-horizontal" VerticalAlignment="Center"/></Button>
+              </Grid>
+              <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <Grid x:Name="HistoryTable" RowDefinitions="28,*,Auto">
+                  <Border Grid.Row="0" Classes="group">
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="{DynamicResource GraphWidth}"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="{DynamicResource AuthorWidth}"/>
+                          <ColumnDefinition Width="{DynamicResource DateWidth}"/>
+                          <ColumnDefinition Width="{DynamicResource HashWidth}"/>
+                        </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Classes="muted" Text="关系图"/>
+                      <TextBlock Grid.Column="1" Classes="muted" Text="提交信息"/>
+                      <TextBlock Grid.Column="2" Classes="muted" Text="作者"/>
+                      <TextBlock Grid.Column="3" Classes="muted" Text="时间"/>
+                      <TextBlock Grid.Column="4" Classes="muted" Text="提交"/>
+                    </Grid>
+                  </Border>
+                  <ListBox Grid.Row="1" x:Name="History" Classes="graph" SelectionMode="Multiple" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="m:GraphRow">
+                        <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="{DynamicResource GraphWidth}"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="{DynamicResource AuthorWidth}"/>
+                          <ColumnDefinition Width="{DynamicResource DateWidth}"/>
+                          <ColumnDefinition Width="{DynamicResource HashWidth}"/>
+                        </Grid.ColumnDefinitions>
+                          <Grid ClipToBounds="True">
+                            <c:CommitGraph Row="{Binding}" ClipToBounds="True"/>
+                            <c:Icon Glyph="arrow-up-from-line" IsVisible="{Binding Outgoing}" ToolTip.Tip="待推送" AutomationProperties.Name="待推送"
+                                    HorizontalAlignment="Right" Margin="0,0,4,0" VerticalAlignment="Center" Foreground="{DynamicResource Brand}"/>
+                          </Grid>
+                          <Grid Grid.Column="1" ColumnDefinitions="0,Auto,*" VerticalAlignment="Center" Margin="0,0,7,0">
+                            <Border Grid.Column="1" IsVisible="{Binding Commit.HasRefs}" Background="{DynamicResource Selected}" CornerRadius="3" Margin="0,0,6,0" Padding="4,2" MaxWidth="125" ToolTip.Tip="{Binding Commit.Refs}">
+                              <TextBlock Text="{Binding Commit.Badge}" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Brand}"/>
+                            </Border>
+                            <TextBlock Grid.Column="2" Text="{Binding Commit.Subject}" ToolTip.Tip="{Binding Commit.Subject}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                          </Grid>
+                          <TextBlock Grid.Column="2" Text="{Binding Commit.Author}" VerticalAlignment="Center" Classes="muted" TextTrimming="CharacterEllipsis"/>
+                          <TextBlock Grid.Column="3" Text="{Binding Commit.DisplayDate}" VerticalAlignment="Center" Classes="muted" ToolTip.Tip="{Binding Commit.Date}"/>
+                          <TextBlock Grid.Column="4" Text="{Binding Commit.Abbreviated}" VerticalAlignment="Center" FontFamily="Consolas" Foreground="{DynamicResource Brand}"/>
+                        </Grid>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <StackPanel Grid.Row="1" x:Name="NoHistory" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7">
+                    <TextBlock x:Name="NoHistoryTitle" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="16"/>
+                    <TextBlock x:Name="NoHistoryHint" Classes="muted" HorizontalAlignment="Center"/>
+                  </StackPanel>
+                  <Button Grid.Row="2" x:Name="More" Content="加载更多提交" HorizontalAlignment="Stretch" IsVisible="{Binding HasMore}"/>
+                </Grid>
+              </ScrollViewer>
+              <TextBlock Grid.Row="2" x:Name="HistoryNotice" TextWrapping="Wrap" Margin="8,5" Classes="muted" IsVisible="False"/>
+            </Grid>
+          </Grid>
+        </Grid>
+        <GridSplitter Grid.Row="1" x:Name="BottomSplit" ResizeDirection="Rows"/>
+        <Grid Grid.Row="2" RowDefinitions="33,*" x:Name="BottomPanel" AutomationProperties.Name="输出与命令行">
+          <Border Classes="bar">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+              <ScrollViewer MaxWidth="440" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" AutomationProperties.Name="底部面板标签">
+                  <StackPanel Orientation="Horizontal" x:Name="TerminalTabs"/>
+                  <Button x:Name="OutputTab"><StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6"><c:Icon Glyph="list" VerticalAlignment="Center"/><TextBlock Text="输出" VerticalAlignment="Center"/></StackPanel></Button>
+                  <Button x:Name="CloseOutput" ToolTip.Tip="关闭输出" AutomationProperties.Name="关闭输出标签" Classes="icon" IsVisible="{Binding #OutputTab.IsVisible}"><c:Icon Glyph="x"/></Button>
+                </StackPanel>
+              </ScrollViewer>
+              <Button x:Name="NewTerminal" ToolTip.Tip="新建命令行" AutomationProperties.Name="新建命令行" Grid.Column="1" Classes="icon" IsEnabled="{Binding !Loading}"><c:Icon Glyph="plus" VerticalAlignment="Center"/></Button>
+              <Button x:Name="ClearOutput" ToolTip.Tip="清空输出" AutomationProperties.Name="清空输出" Grid.Column="3" Classes="icon"><c:Icon Glyph="trash-2" VerticalAlignment="Center"/></Button>
+            </Grid>
+          </Border>
+          <Grid x:Name="BottomContent" Grid.Row="1">
+            <TextBox x:Name="Output" AutomationProperties.Name="输出记录" PlaceholderText="RepoNook 已就绪。Git 操作结果将在此显示。" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Top" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" Padding="9,6" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+          </Grid>
+        </Grid>
+      </Grid>
+      <GridSplitter Grid.Column="3" x:Name="RightSplit" ResizeDirection="Columns"/>
+      <Grid Grid.Column="4" RowDefinitions="34,*" Background="{DynamicResource PanelBg}" x:Name="RightPanel">
+        <Border Classes="bar">
+          <Grid ColumnDefinitions="*,Auto" Margin="5,0">
+            <StackPanel Orientation="Horizontal" Spacing="1" AutomationProperties.Name="右侧面板">
+              <Button x:Name="DetailsTab" Content="提交变更" IsVisible="False"/>
+              <Button x:Name="CloseDetails" Classes="icon" ToolTip.Tip="关闭提交变更" AutomationProperties.Name="关闭提交变更标签" IsVisible="{Binding #DetailsTab.IsVisible}"><c:Icon Glyph="x"/></Button>
+              <Button x:Name="ChangesTab" Content="Git 变更" Classes="selected"/>
+              <Button x:Name="DirectoryTab" Content="目录"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="Compact" Classes="icon" AutomationProperties.Name="合并单链目录" ToolTip.Tip="合并单链目录"><c:Icon Glyph="folder-tree"/></Button>
+          </Grid>
+        </Border>
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*,Auto" x:Name="ChangesPage">
+          <Grid ColumnDefinitions="20,*,Auto" Margin="12,8">
+            <c:Icon Glyph="git-branch" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Text="{Binding Branch}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="2" x:Name="FileCount" VerticalAlignment="Center" Classes="muted"/>
+          </Grid>
+          <StackPanel Grid.Row="1" x:Name="Operations" IsEnabled="{Binding !Locked}" Margin="10,0,10,5" Spacing="3"/>
+          <Grid Grid.Row="2" x:Name="ChangeGroups" IsEnabled="{Binding !Locked}"/>
+          <Border Grid.Row="3" BorderBrush="{DynamicResource Rule}" BorderThickness="0,1,0,0">
+            <ScrollViewer x:Name="CommitArea" MaxHeight="324">
+              <StackPanel Margin="12,6,12,12" Spacing="5">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="3">
+                  <Button x:Name="SeparateMessage" Classes="icon" ToolTip.Tip="分开编辑标题与正文"><c:Icon Glyph="chevron-down"/></Button>
+                  <TextBlock Grid.Column="1" x:Name="SubjectLength" Classes="muted" ToolTip.Tip="标题字符数" VerticalAlignment="Center" Text="0 / 72"/>
+                  <ComboBox Grid.Column="3" x:Name="RecentMessages" AutomationProperties.Name="最近提交信息" PlaceholderText="最近提交" IsVisible="False" MaxWidth="110" Height="26"/>
+                  <Button Grid.Column="4" x:Name="InsertTemplate" Classes="icon" ToolTip.Tip="插入提交模板"><c:Icon Glyph="clipboard-list"/></Button>
+                  <Button Grid.Column="5" x:Name="CommitOptions" Classes="icon" ToolTip.Tip="仓库提交偏好"><c:Icon Glyph="settings-2"/></Button>
+                </Grid>
+                <TextBox x:Name="Subject" PlaceholderText="提交标题" AutomationProperties.Name="提交标题" IsVisible="False"/>
+                <TextBox x:Name="Message" PlaceholderText="输入提交信息…" AutomationProperties.Name="提交信息" Height="76" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+                <CheckBox x:Name="Amend" Content="修改最近一次提交"/>
+                <TextBlock x:Name="AmendHint" Text="Amend 将重写最近提交；请确认该提交尚未共享。" IsVisible="False" TextWrapping="Wrap" Classes="muted" FontSize="12"/>
+                <TextBlock x:Name="CommitScope" IsVisible="False" TextWrapping="Wrap" Classes="muted" FontSize="12"/>
+                <Button x:Name="CommitButton" Classes="primary" Height="32" HorizontalAlignment="Stretch" IsEnabled="False">
+                  <StackPanel Orientation="Horizontal" Spacing="5"><c:Icon Glyph="check" VerticalAlignment="Center"/><TextBlock x:Name="SubmitLabel" VerticalAlignment="Center" Text="提交全部更改"/></StackPanel>
+                </Button>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+        <Grid Grid.Row="1" x:Name="DirectoryPage" RowDefinitions="Auto,Auto,Auto,*,Auto" IsVisible="False">
+          <Grid ColumnDefinitions="*,Auto" Margin="8,6,5,4" ColumnSpacing="4">
+            <TextBox x:Name="FileSearch" AutomationProperties.Name="搜索目录文件" PlaceholderText="搜索文件名…" Padding="24,4,24,4"/>
+            <c:Icon Glyph="search" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="5,0"/>
+            <Button x:Name="ClearFileSearch" AutomationProperties.Name="清空目录搜索" HorizontalAlignment="Right" Classes="icon" IsVisible="False"><c:Icon Glyph="x"/></Button>
+            <Button Grid.Column="1" x:Name="DirectorySettings" Classes="icon" ToolTip.Tip="目录搜索设置" AutomationProperties.Name="目录搜索设置" IsEnabled="{Binding !Locked}"><c:Icon Glyph="settings-2"/></Button>
+            <Popup x:Name="DirectoryPopup" Placement="BottomEdgeAlignedRight" PlacementTarget="{Binding #DirectorySettings}" VerticalOffset="4" IsLightDismissEnabled="True">
+              <Border x:Name="DirectoryOptions" AutomationProperties.Name="目录搜索设置" Background="{DynamicResource MenuBg}" BorderThickness="1" BorderBrush="{DynamicResource Rule}" CornerRadius="4" Padding="10,5">
+                <StackPanel>
+                  <CheckBox x:Name="IncludeIgnored" Content="包含忽略"/>
+                  <CheckBox x:Name="ContentSearch" Content="搜索内容"/>
+                  <CheckBox x:Name="RegexSearch" Content="正则匹配"/>
+                </StackPanel>
+              </Border>
+            </Popup>
+          </Grid>
+          <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="10,4" x:Name="DirectoryNotice" IsVisible="False">
+            <TextBlock x:Name="DirectoryStatus" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="245"/>
+            <Button x:Name="DirectoryRetry" Content="重试" IsVisible="False"/>
+          </StackPanel>
+          <Button Grid.Row="2" x:Name="DirectoryRoot" ToolTip.Tip="{Binding Root}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Height="28">
+            <Grid ColumnDefinitions="16,21,*">
+              <c:Icon x:Name="RootArrow" Glyph="chevron-down" VerticalAlignment="Center"/>
+              <c:Icon Glyph="folder-git-2" VerticalAlignment="Center" Grid.Column="1"/>
+              <TextBlock Grid.Column="2" Text="{Binding Root}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </Grid>
+          </Button>
+          <ListBox Grid.Row="3" x:Name="FileList" AutomationProperties.Name="仓库目录树" ScrollViewer.HorizontalScrollBarVisibility="Disabled" IsEnabled="{Binding !Locked}"/>
+          <TextBlock Grid.Row="4" x:Name="DirectoryIncomplete" IsVisible="False" Margin="10,6" Classes="muted" TextWrapping="Wrap" Text="部分目录或文件无法完整读取，搜索结果可能不完整。"/>
+        </Grid>
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,Auto,Auto,*" x:Name="DetailsPage" IsVisible="False">
+          <Grid Margin="9,7,9,4">
+            <TextBox x:Name="CommitSearch" Padding="24,4,24,4" AutomationProperties.Name="搜索当前提交变更内容" PlaceholderText="搜索变更内容…" ToolTip.Tip="搜索新增、删除的文本，不区分大小写"/>
+            <c:Icon Glyph="search" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="5,0" IsHitTestVisible="False"/>
+            <Button x:Name="ClearCommitSearch" Classes="icon" HorizontalAlignment="Right" IsVisible="False" AutomationProperties.Name="清空提交变更搜索"><c:Icon Glyph="x"/></Button>
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="12,5,7,3">
+            <TextBlock x:Name="CommitInfo" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="CopyCommit" Classes="icon" Grid.Column="1" ToolTip.Tip="复制提交编号" AutomationProperties.Name="复制提交编号"><c:Icon Glyph="copy" x:Name="CopyGlyph"/></Button>
+          </Grid>
+          <TextBlock Grid.Row="2" x:Name="CommitMeta" Classes="muted" Margin="12,0,10,6" TextTrimming="CharacterEllipsis" FontSize="12"/>
+          <TextBlock Grid.Row="3" x:Name="CommitNotice" Classes="muted" Margin="12,6" IsVisible="False" TextWrapping="Wrap"/>
+          <ListBox x:Name="CommitFiles" Grid.Row="4"/>
+        </Grid>
+      </Grid>
+    </Grid>
+    <Border Grid.Row="2" IsVisible="{Binding Loading}" Background="{DynamicResource Editor}">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10">
+        <ProgressBar Width="110" IsIndeterminate="True"/>
+        <TextBlock Text="正在打开仓库…" FontSize="16" FontWeight="SemiBold"/>
+      </StackPanel>
+    </Border>
+    <StackPanel x:Name="Errors" Grid.RowSpan="4" Margin="16" VerticalAlignment="Bottom" HorizontalAlignment="Left" Spacing="8" ZIndex="50" AutomationProperties.Name="错误通知"/>
+    <Border x:Name="TaskSuccess" Grid.Row="2" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="10" ZIndex="40"
+            MaxWidth="520" Background="{DynamicResource PanelBg}" BorderBrush="{DynamicResource Rule}" BorderThickness="1" Padding="12,7" CornerRadius="4">
+      <StackPanel Orientation="Horizontal" Spacing="7"><c:Icon Glyph="check" Foreground="{DynamicResource Green}" VerticalAlignment="Center"/><TextBlock x:Name="SuccessLabel" TextTrimming="CharacterEllipsis" MaxWidth="460"/></StackPanel>
+    </Border>
+    <Border Grid.Row="3" Background="#5b3d7f" Padding="9,0">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="12">
+        <Image Source="/Assets/128x128.png" Width="16" Height="16"/>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" IsVisible="{Binding Open}">
+          <c:Icon Glyph="git-branch" Foreground="White"/>
+          <TextBlock Foreground="#f3ecfc" Text="{Binding Branch}" ToolTip.Tip="{Binding Branch}" FontSize="12" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <TextBlock Grid.Column="2" Foreground="#f3ecfc" VerticalAlignment="Center" FontSize="12" Text="{Binding ChangeCount}"/>
+        <TextBlock Grid.Column="3" Foreground="#f3ecfc" VerticalAlignment="Center" HorizontalAlignment="Right" FontSize="12" Text="{Binding Status}" TextTrimming="CharacterEllipsis"/>
+        <Button Grid.Column="4" x:Name="Stop" FontSize="12" Padding="6,1" Foreground="White" IsVisible="{Binding Busy}" Content="取消 Git 任务"/>
+        <Button Grid.Column="5" x:Name="StatusTerminal" FontSize="12" Padding="3,1" Foreground="White" ToolTip.Tip="打开命令行" IsEnabled="{Binding CanOpenTerminal}">
+          <StackPanel Orientation="Horizontal" Spacing="5"><c:Icon Glyph="square-terminal"/><TextBlock Text="命令行"/></StackPanel>
+        </Button>
+        <Button Grid.Column="6" x:Name="StatusOutput" FontSize="12" Padding="3,1" Foreground="White" ToolTip.Tip="显示或关闭输出">
+          <StackPanel Orientation="Horizontal" Spacing="5"><c:Icon Glyph="panel-bottom"/><TextBlock Text="输出"/></StackPanel>
+        </Button>
+        <TextBlock Grid.Column="7" Foreground="#f3ecfc" VerticalAlignment="Center" FontSize="12" Text="{Binding GitVersion}"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
