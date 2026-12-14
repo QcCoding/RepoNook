@@ -168,21 +168,10 @@ pub fn commit_task(
         return Err(scope_changed());
     }
 
-    let mut path_list = tempfile::NamedTempFile::new_in(transaction.directory.path())?;
-    for file in &selected {
-        path_list.write_all(file.as_bytes())?;
-        path_list.write_all(&[0])?;
-    }
-    path_list.flush()?;
-    let mut file_arg = std::ffi::OsString::from("--pathspec-from-file=");
-    file_arg.push(path_list.path());
-    tasks::local(
+    staging::add(
         path,
-        transaction
-            .command(path)
-            .arg("add")
-            .arg(file_arg)
-            .arg("--pathspec-file-nul"),
+        selected.iter().copied(),
+        Some(&transaction),
         task,
         "暂存待提交文件",
     )?;

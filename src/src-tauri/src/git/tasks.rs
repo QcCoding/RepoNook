@@ -103,7 +103,7 @@ impl GitTask {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    fn send(&self, text: String) {
+    pub(super) fn send(&self, text: String) {
         if let Some(output) = &self.output {
             let _ = output.send(GitOutput { text });
         }

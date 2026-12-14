@@ -340,6 +340,7 @@ button.primary:hover:not(:disabled) { background: var(--blue-hover); }
 .commit-button:hover:not(:disabled) { background: var(--blue-hover); }
 .statusbar { height: 25px; min-height: 25px; display: flex; align-items: center; gap: 16px; background: #5b3d7f; color: #f3ecfc; padding: 0 10px 0 0; font-size: 0.923rem; user-select: none; }
 .statusbar > span:not(.spacer), .statusbar > button { display: inline-flex; align-items: center; gap: 5px; }
+.statusbar .stage-progress { max-width: min(30vw, 380px); }
 .status-brand { height: 25px; padding: 0 10px; background: #714a9a; }
 .statusbar > button { height: 24px; font-size: 0.923rem; padding: 0 7px; border-radius: 0; }
 .statusbar > button:hover { background: #ffffff1c; }

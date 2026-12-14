@@ -37,6 +37,7 @@ import App from './App';
 import { directoryChildrenCache, remoteBranchCache } from './lib/secondary-cache';
 
 const path = 'D:/Code/sample-project';
+const stageTask = expect.objectContaining({ id: expect.any(String), onOutput: expect.any(Function) });
 async function refocusWindow() {
   await act(async () => {
     const onFocusChanged = mocks.onWindowFocusChanged.mock.lastCall![0];
@@ -1056,7 +1057,7 @@ describe('background activation updates', () => {
     await user.click(screen.getByLabelText('更改文件').querySelector('.change-file')!);
     await waitFor(() => expect(mocks.diff).toHaveBeenCalled());
     await user.click(screen.getByRole('button', { name: '暂存 notes.txt' }));
-    await waitFor(() => expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt'], false));
+    await waitFor(() => expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt'], false, stageTask));
     await act(async () => { finishDirectory([]); finishRemote([]); });
   });
 
@@ -1364,6 +1365,27 @@ describe('audit fixes through the workbench', () => {
 });
 
 describe('change review and repository isolation', () => {
+  it('shows large file staging progress and cancels the active task without dropping the selection', async () => {
+    const user = userEvent.setup();
+    let reject!: (error: Error) => void;
+    mocks.stage.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    mocks.cancelGitTask.mockResolvedValue(undefined);
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('button', { name: '暂存所有更改' }));
+    expect(screen.queryByRole('button', { name: '取消 Git 任务' })).toBeNull();
+    const task = mocks.stage.mock.lastCall![3];
+    const status = within(screen.getByRole('contentinfo'));
+    act(() => task.onOutput('暂存大文件 1/2 · 2112 MiB · sample.zip\n'));
+    expect(status.getByText(/2112 MiB · sample.zip/)).toBeTruthy();
+    expect(status.getByText(/\d+ 秒/)).toBeTruthy();
+    await user.click(status.getByRole('button', { name: '取消 Git 任务' }));
+    expect(mocks.cancelGitTask).toHaveBeenCalledWith(task.id);
+    expect(status.getByRole<HTMLButtonElement>('button', { name: '正在取消…' }).disabled).toBe(true);
+    await act(async () => reject(new Error('已取消暂存')));
+    expect(status.queryByText(/sample.zip/)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '暂存 notes.txt' }).disabled).toBe(false);
+  });
+
   it('applies folder menus to all descendants in the chosen group, including compact and collapsed folders', async () => {
     const user = userEvent.setup(); const data = snapshot();
     const fresh = data.files[0];
@@ -1380,11 +1402,12 @@ describe('change review and repository isolation', () => {
     await user.click(within(working).getByTitle(sibling.path));
     await user.click(folder);
     fireEvent.contextMenu(folder);
-    await user.click(screen.getByRole('menuitem', { name: '暂存目录（2 个文件）' }));
-    expect(mocks.stage).toHaveBeenCalledWith(path, [renamed.path, nested.path], false);
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['暂存', '储藏', '撤销更改']);
+    await user.click(screen.getByRole('menuitem', { name: '暂存' }));
+    expect(mocks.stage).toHaveBeenCalledWith(path, [renamed.path, nested.path], false, stageTask);
     await waitFor(() => expect(within(working).getByTitle(sibling.path).hasAttribute('disabled')).toBe(false));
     fireEvent.contextMenu(folder);
-    await user.click(screen.getByRole('menuitem', { name: '撤销目录更改（2 个文件）' }));
+    await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
     expect(mocks.previewDiscard).toHaveBeenCalledWith(path, [renamed.path, nested.path]);
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain(nested.path);
@@ -1393,8 +1416,8 @@ describe('change review and repository isolation', () => {
     await user.click(within(dialog).getByRole('button', { name: '确定撤销' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.contextMenu(within(staged).getByRole('button', { name: `文件夹 ${path}` }));
-    expect(screen.queryByRole('menuitem', { name: /撤销目录更改/ })).toBeNull();
-    await user.click(screen.getByRole('menuitem', { name: '取消暂存目录（2 个文件）' }));
+    expect(screen.queryByRole('menuitem', { name: '撤销更改' })).toBeNull();
+    await user.click(screen.getByRole('menuitem', { name: '取消暂存' }));
     expect(mocks.stage).toHaveBeenCalledWith(path, [renamed.path, renamed.originalPath, stagedOnly.path], true);
   });
 
@@ -1408,13 +1431,39 @@ describe('change review and repository isolation', () => {
     const unmerged = screen.getByRole('tree', { name: '未合并目录树' });
     expect(within(unmerged).getByTitle(conflict.path)).toBeDefined();
     fireEvent.contextMenu(within(unmerged).getByRole('button', { name: '文件夹 src' }));
-    expect((screen.getByRole('menuitem', { name: '撤销目录更改（1 个文件）' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: '撤销更改' }).disabled).toBe(true);
     const working = screen.getByRole('tree', { name: '更改目录树' });
     expect(within(working).queryByTitle(conflict.path)).toBeNull();
     fireEvent.contextMenu(within(working).getByRole('button', { name: '文件夹 src' }));
-    expect((screen.getByRole('menuitem', { name: '撤销目录更改（1 个文件）' }) as HTMLButtonElement).disabled).toBe(false);
-    await user.click(screen.getByRole('menuitem', { name: '暂存目录（1 个文件）' }));
-    expect(mocks.stage).toHaveBeenCalledWith(path, ['src/new.txt'], false);
+    expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: '撤销更改' }).disabled).toBe(false);
+    await user.click(screen.getByRole('menuitem', { name: '暂存' }));
+    expect(mocks.stage).toHaveBeenCalledWith(path, ['src/new.txt'], false, stageTask);
+  });
+
+  it('disables open and history for multiple changes and re-enables them on an unselected tracked file', async () => {
+    const user = userEvent.setup(); const data = snapshot();
+    data.files = ['notes.txt', 'second.txt', 'third.txt'].map(path => ({
+      ...data.files[0], path, untracked: false, unstaged: true, indexStatus: ' ', worktreeStatus: 'M',
+    }));
+    mocks.repository.mockResolvedValue(data);
+    render(<App />); await open(user);
+    const tree = within(screen.getByRole('tree', { name: '更改目录树' }));
+    await user.click(tree.getByText('notes.txt'));
+    await user.keyboard('{Control>}'); await user.click(tree.getByText('second.txt')); await user.keyboard('{/Control}');
+    fireEvent.contextMenu(tree.getByText('notes.txt'));
+    for (const name of ['打开', '查看历史记录']) {
+      const item = screen.getByRole<HTMLButtonElement>('menuitem', { name });
+      expect(item.disabled).toBe(true);
+      await user.click(item);
+    }
+    expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.fileHistory).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    fireEvent.contextMenu(tree.getByText('third.txt'));
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['打开', '查看历史记录', '暂存', '储藏', '撤销更改']);
+    for (const name of ['打开', '查看历史记录']) {
+      expect(screen.getByRole<HTMLButtonElement>('menuitem', { name }).disabled).toBe(false);
+    }
   });
 
   it('stages Ctrl selections and a Shift range from the file context menu', async () => {
@@ -1425,13 +1474,13 @@ describe('change review and repository isolation', () => {
     const rows = () => [...screen.getByLabelText('更改文件').querySelectorAll<HTMLButtonElement>('.change-file')];
     await user.click(rows()[0]); await user.keyboard('{Control>}'); await user.click(rows()[2]); await user.keyboard('{/Control}');
     fireEvent.contextMenu(rows()[2]);
-    await user.click(screen.getByRole('menuitem', { name: '暂存所选（2 个文件）' }));
-    await waitFor(() => expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt', 'third.txt'], false));
+    await user.click(screen.getByRole('menuitem', { name: '暂存' }));
+    await waitFor(() => expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt', 'third.txt'], false, stageTask));
     await waitFor(() => expect(rows()[0].disabled).toBe(false));
     await user.click(rows()[0]); await user.keyboard('{Shift>}'); await user.click(rows()[2]); await user.keyboard('{/Shift}');
     fireEvent.contextMenu(rows()[1]);
-    await user.click(screen.getByRole('menuitem', { name: '暂存所选（3 个文件）' }));
-    await waitFor(() => expect(mocks.stage).toHaveBeenLastCalledWith(path, ['notes.txt', 'second.txt', 'third.txt'], false));
+    await user.click(screen.getByRole('menuitem', { name: '暂存' }));
+    await waitFor(() => expect(mocks.stage).toHaveBeenLastCalledWith(path, ['notes.txt', 'second.txt', 'third.txt'], false, stageTask));
   });
 
   it('confirms batch discard, cancels safely and retains the dialog on stale selection failure', async () => {
@@ -1439,14 +1488,14 @@ describe('change review and repository isolation', () => {
     mocks.repository.mockResolvedValue(data); render(<App />); await open(user);
     const rows = [...screen.getByLabelText('更改文件').querySelectorAll<HTMLButtonElement>('.change-file')];
     await user.click(rows[0]); await user.keyboard('{Shift>}'); await user.click(rows[1]); await user.keyboard('{/Shift}');
-    fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: '撤销所选更改（2 个文件）' }));
+    fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('second.txt（删除未跟踪文件）');
     expect(mocks.discard).not.toHaveBeenCalled();
     await waitFor(() => expect((within(dialog).getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(false));
     await user.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(mocks.discard).not.toHaveBeenCalled();
-    fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: '撤销所选更改（2 个文件）' }));
+    fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
     expect(mocks.repository).toHaveBeenCalledTimes(1);
     mocks.discard.mockRejectedValueOnce({ message: '文件或暂存版本已变化，请重新确认撤销' });
     await user.click(await screen.findByRole('button', { name: '确定撤销' }));
@@ -1562,7 +1611,7 @@ describe('core workbench flow', () => {
     await open(user);
     await user.click(screen.getByRole('button', { name: '暂存 notes.txt' }));
     await screen.findByRole('button', { name: '取消暂存 notes.txt' });
-    expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt'], false);
+    expect(mocks.stage).toHaveBeenCalledWith(path, ['notes.txt'], false, stageTask);
     await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'feat: keep my draft');
     await user.click(screen.getByRole('button', { name: '提交暂存更改' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Git 身份未设置'));

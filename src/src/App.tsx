@@ -76,6 +76,17 @@ function ToolButton({ children, label, onClick, disabled, primary = false }: { c
   return <button className={`tool-button ${primary ? 'primary' : ''}`} onClick={onClick} disabled={disabled} title={label}>{children}<span>{label}</span></button>;
 }
 
+function StageProgress({ output }: { output: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const line = output.trimEnd().split('\n').at(-1);
+  return <><span className="ellipsis stage-progress" title={line}>{line}</span><span>{seconds} 秒</span></>;
+}
+
 export default function App() {
   return <ErrorToastProvider><Workbench /></ErrorToastProvider>;
 }
@@ -102,7 +113,7 @@ function Workbench() {
   const [directoryRevision, setDirectoryRevision] = useState(0);
   const [busy, setBusy] = useState('');
   const busyRef = useRef(false);
-  const [gitTask, setGitTask] = useState<{ id: string; output: string; cancelling: boolean } | null>(null);
+  const [gitTask, setGitTask] = useState<{ id: string; output: string; cancelling: boolean; inline: boolean } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [success, setSuccess] = useState('');
   useEffect(() => {
@@ -339,11 +350,11 @@ function Workbench() {
     }
   }, [addLog, refresh, report]);
 
-  const runGitTask = async (label: string, operation: (task: GitTaskRequest) => Promise<ActionResult>) => {
+  const runGitTask = async (label: string, operation: (task: GitTaskRequest) => Promise<ActionResult>, display: 'output' | 'status' = 'output') => {
     const id = crypto.randomUUID();
     let output = '';
-    setGitTask({ id, output, cancelling: false });
-    showOutput();
+    setGitTask({ id, output, cancelling: false, inline: display === 'status' });
+    if (display === 'output') showOutput();
     try {
       return await operation({ id, onOutput: (text) => {
         output = (output + text).slice(-32768);
@@ -464,7 +475,8 @@ function Workbench() {
     if (!repository || !files.length) return;
     if (!unstage && conflictDirty && files.some((file) => conflictFile === file.path)) { setTab('conflict'); return; }
     const paths = changedPaths(files, unstage ? 'indexStatus' : 'worktreeStatus');
-    void perform(unstage ? '取消暂存' : '暂存文件', () => api.stage(repository.path, paths, unstage));
+    if (unstage) void perform('取消暂存', () => api.stage(repository.path, paths, true));
+    else void perform('暂存文件', () => runGitTask('暂存文件', task => api.stage(repository.path, paths, false, task), 'status'));
   };
   const discardFiles = (files: FileStatus[]) => {
     if (!repository || !files.length || locked) return;
@@ -947,7 +959,10 @@ function Workbench() {
         </div>
       </aside>
     </div>
-    <footer className="statusbar"><span className="status-brand"><img src={logo} width={16} height={16} alt="" /></span>{repository ? <><span className="status-branch" title={repository.branch}><GitBranch size={12} /><span className="ellipsis">{repository.branch}</span></span><span><Files size={12} />{repository.files.length} 个更改</span></> : <span><CircleCheck size={12} />就绪</span>}<span className="spacer" />{(busy || loading || refreshing) && <span><LoaderCircle size={12} className="spin" />{busy || (loading ? '打开仓库…' : '刷新中…')}</span>}{gitTask && !modal && <button onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button>}<button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
+    <footer className="statusbar"><span className="status-brand"><img src={logo} width={16} height={16} alt="" /></span>{repository ? <><span className="status-branch" title={repository.branch}><GitBranch size={12} /><span className="ellipsis">{repository.branch}</span></span><span><Files size={12} />{repository.files.length} 个更改</span></> : <span><CircleCheck size={12} />就绪</span>}<span className="spacer" />
+      {(busy || loading || refreshing) && <span><LoaderCircle size={12} className="spin" />{gitTask?.inline && gitTask.output ? <StageProgress output={gitTask.output} /> : busy || (loading ? '打开仓库…' : '刷新中…')}</span>}
+      {gitTask && !modal && (!gitTask.inline || gitTask.output) && <button onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button>}
+      <button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
     {success && !locked && <div role="status" className="task-success"><CircleCheck size={15}/><span className="ellipsis">{success}</span></div>}
     {actions.dialogs}
     {picker && <QuickPicker key={picker} path={picker === 'files' ? repository?.path : undefined} onClose={() => setPicker(null)}

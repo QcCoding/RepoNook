@@ -401,9 +401,12 @@ pub async fn stage_files(
     path: String,
     files: Vec<String>,
     unstage: bool,
+    task_id: Option<String>,
+    on_output: Channel<git::GitOutput>,
 ) -> AppResult<ActionResult> {
+    let task = state.git_tasks.begin(task_id, Some(on_output))?;
     with_repository(state.inner().clone(), path, move |root| {
-        git::stage(root, &files, unstage)
+        git::stage_task(root, &files, unstage, Some(&task))
     })
     .await
 }

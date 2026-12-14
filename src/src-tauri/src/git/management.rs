@@ -293,8 +293,11 @@ pub(super) fn stash_files(
         }
     }
     if !add.is_empty() {
-        checked(
-            output_with_paths(transaction.command(path).args(["add", "-A"]), add)?,
+        staging::add(
+            path,
+            add,
+            Some(&transaction),
+            None,
             "无法读取所选工作区内容",
         )?;
     }

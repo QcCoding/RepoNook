@@ -66,16 +66,15 @@ export function Changes({ working, staged, unmerged, locked, collapsed, onToggle
     if (locked) return;
     const hasConflict = key === 'unmerged';
     const inIndex = key === 'staged';
-    const scope = file ? '所选' : '目录';
-    const count = `（${chosen.length} 个文件）`;
+    const multiple = chosen.length > 1;
     setSelected({ group: key, paths: chosen.map((item) => item.path), anchor: file?.path ?? chosen[0].path });
     setContext({ x: event.clientX, y: event.clientY, items: [
-      ...(file && !hasConflict ? [{ label: '打开', action: () => onOpenDocument(file) }] : []),
+      ...(file && !hasConflict ? [{ label: '打开', disabled: multiple, action: () => onOpenDocument(file) }] : []),
       ...(file?.conflicted ? [{ label: '打开合并编辑器', action: () => onConflict(file.path) }] : []),
-      ...(file ? [{ label: '查看历史记录', disabled: file.untracked || file.indexStatus === 'A', action: () => onHistory(file) }] : []),
-      { label: `${inIndex ? '取消暂存' : '暂存'}${scope}${count}`, hint: hasConflict ? '包含冲突文件，暂存会将磁盘上的内容标记为已解决' : undefined, action: () => onStage(chosen, inIndex) },
-      { label: `储藏所选文件${count}`, disabled: !onStash || hasConflict, action: () => onStash?.(chosen.map(item => item.path)) },
-      ...(!inIndex ? [{ label: `撤销${scope}更改${count}`, danger: true, disabled: hasConflict, action: () => onDiscard(chosen) }] : []),
+      ...(file ? [{ label: '查看历史记录', disabled: multiple || file.untracked || file.indexStatus === 'A', action: () => onHistory(file) }] : []),
+      { label: inIndex ? '取消暂存' : '暂存', hint: hasConflict ? '包含冲突文件，暂存会将磁盘上的内容标记为已解决' : undefined, action: () => onStage(chosen, inIndex) },
+      { label: '储藏', disabled: !onStash || hasConflict, action: () => onStash?.(chosen.map(item => item.path)) },
+      ...(!inIndex ? [{ label: '撤销更改', danger: true, disabled: hasConflict, action: () => onDiscard(chosen) }] : []),
     ] });
   };
   const group = (files: FileStatus[], key: Group) => {

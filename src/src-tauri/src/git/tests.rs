@@ -1733,6 +1733,124 @@ fn empty_repository_stages_and_unstages_without_head() {
 }
 
 #[test]
+fn large_binary_staging_preserves_literal_paths_and_normal_text_conversion() {
+    let repo = fixture();
+    let path = repo.path();
+    run(path, ["config", "core.autocrlf", "true"], "config").unwrap();
+    let name = "large [1].bin";
+    let mut binary = fs::File::create(path.join(name)).unwrap();
+    binary.write_all(b"bin\0\r\n").unwrap();
+    binary.set_len(staging::LARGE_FILE).unwrap();
+    drop(binary);
+    fs::write(path.join("large 1.bin"), "unselected").unwrap();
+    fs::write(path.join("note.txt"), "text\r\n").unwrap();
+    let expected = optional(path, &["hash-object", "--no-filters", "--", name]);
+    assert!(!expected.is_empty());
+    let files = [name.to_owned(), "note.txt".into()];
+    stage_task(path, &files, false, Some(&GitTask::default())).unwrap();
+    assert_eq!(
+        optional(path, &["rev-parse", &format!(":0:{name}")]),
+        expected
+    );
+    assert_eq!(
+        run(path, ["show", ":note.txt"], "text").unwrap().stdout,
+        b"text\n"
+    );
+    assert_eq!(optional(path, &["ls-files"]), "large [1].bin\nnote.txt");
+    assert_eq!(optional(path, &["config", "core.autocrlf"]), "true");
+    assert!(!path.join(".git/index.lock").exists());
+    stage(path, &files, true).unwrap();
+    assert!(optional(path, &["ls-files"]).is_empty());
+}
+
+#[test]
+fn large_file_filter_failure_leaves_existing_index_and_mixed_selection_intact() {
+    let repo = fixture();
+    let path = repo.path();
+    fs::write(path.join("existing"), "staged").unwrap();
+    stage(path, &["existing".into()], false).unwrap();
+    let before = fs::read(path.join(".git/index")).unwrap();
+    fs::write(path.join("existing"), "working copy").unwrap();
+    fs::write(path.join("new"), "new").unwrap();
+    fs::write(path.join(".gitattributes"), "*.dat filter=lfs -text\n").unwrap();
+    // Simulate a failing filter without requiring git-lfs on test hosts.
+    run(
+        path,
+        ["config", "filter.lfs.process", "echo lfs-failure >&2; exit 1"],
+        "config",
+    )
+    .unwrap();
+    fs::File::create(path.join("large.dat"))
+        .unwrap()
+        .set_len(staging::LARGE_FILE)
+        .unwrap();
+    let err = stage(
+        path,
+        &["new".into(), "existing".into(), "large.dat".into()],
+        false,
+    )
+    .unwrap_err();
+    assert!(err.details.contains("lfs-failure"), "{err:?}");
+    assert_eq!(fs::read(path.join(".git/index")).unwrap(), before);
+    assert!(!path.join(".git/index.lock").exists());
+    assert_eq!(
+        fs::read_to_string(path.join("existing")).unwrap(),
+        "working copy"
+    );
+}
+
+#[test]
+fn cancelling_large_file_add_does_not_publish_a_partially_staged_batch() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let repo = fixture();
+    let path = repo.path();
+    fs::write(path.join(".gitattributes"), "*.dat filter=slow\n").unwrap();
+    run(
+        path,
+        [
+            "config",
+            "filter.slow.clean",
+            "echo started > .git/started && sleep 30 && cat",
+        ],
+        "config",
+    )
+    .unwrap();
+    fs::write(path.join("small"), "small").unwrap();
+    fs::File::create(path.join("large.dat"))
+        .unwrap()
+        .set_len(staging::LARGE_FILE)
+        .unwrap();
+    let tasks = GitTasks::default();
+    let task = tasks.begin(Some("stage".into()), None).unwrap();
+    thread::scope(|scope| {
+        let job = scope.spawn(|| {
+            stage_task(
+                path,
+                &["small".into(), "large.dat".into()],
+                false,
+                Some(&task),
+            )
+        });
+        let started = Instant::now();
+        while !path.join(".git/started").exists() {
+            assert!(!job.is_finished() && started.elapsed() < Duration::from_secs(15));
+            thread::sleep(Duration::from_millis(20));
+        }
+        tasks.cancel("stage").unwrap();
+        assert!(job.join().unwrap().unwrap_err().message.contains("取消"));
+    });
+    assert!(!path.join(".git/index").exists());
+    assert!(!path.join(".git/index.lock").exists());
+    assert_eq!(
+        fs::metadata(path.join("large.dat")).unwrap().len(),
+        staging::LARGE_FILE
+    );
+}
+
+#[test]
 fn commit_diff_and_history_use_real_git() {
     let folder = fixture();
     let path = folder.path();

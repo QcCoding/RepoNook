@@ -23,6 +23,7 @@ pub use remotes::*;
 mod changes;
 pub use changes::*;
 mod recovery;
+mod staging;
 pub use recovery::*;
 mod explorer;
 pub use explorer::*;
@@ -883,6 +884,15 @@ pub fn clone_repository(url: &str, path: &str, task: Option<&GitTask>) -> AppRes
 }
 
 pub fn stage(path: &Path, files: &[String], unstage: bool) -> AppResult<ActionResult> {
+    stage_task(path, files, unstage, None)
+}
+
+pub fn stage_task(
+    path: &Path,
+    files: &[String],
+    unstage: bool,
+    task: Option<&GitTask>,
+) -> AppResult<ActionResult> {
     if files.is_empty() {
         return Err(AppError::new("请选择文件", ""));
     }
@@ -891,11 +901,16 @@ pub fn stage(path: &Path, files: &[String], unstage: bool) -> AppResult<ActionRe
     }
     if !unstage {
         conflicts::check_stage_markers(path, files)?;
+        return staging::add(
+            path,
+            files.iter().map(String::as_str),
+            None,
+            task,
+            "暂存文件",
+        );
     }
     let has_head = !optional(path, &["rev-parse", "--verify", "HEAD"]).is_empty();
-    let args: &[&str] = if !unstage {
-        &["add"]
-    } else if has_head {
+    let args: &[&str] = if has_head {
         &["reset", "--quiet", "HEAD"]
     } else {
         &["rm", "--cached", "-r", "-f", "--ignore-unmatch"]
@@ -905,11 +920,7 @@ pub fn stage(path: &Path, files: &[String], unstage: bool) -> AppResult<ActionRe
             git_command(Some(path)).args(args),
             files.iter().map(String::as_str),
         )?,
-        if unstage {
-            "取消暂存"
-        } else {
-            "暂存文件"
-        },
+        "取消暂存",
     )
 }
 

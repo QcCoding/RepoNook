@@ -58,7 +58,9 @@ export const api = {
   stageConflict: (path: string, file: string, expected: string) => command<ActionResult>('stage_conflict', { path, file, expected }),
   init: (path: string) => command<ActionResult>('init_repository', { path }),
   clone: (url: string, path: string, task: GitTaskRequest) => command<ActionResult>('clone_repository', { url, path, ...taskArguments(task) }),
-  stage: (path: string, files: string[], unstage: boolean) => command<ActionResult>('stage_files', { path, files, unstage }),
+  stage: (path: string, files: string[], unstage: boolean, task?: GitTaskRequest) => command<ActionResult>('stage_files', {
+    path, files, unstage, ...(task ? taskArguments(task) : { onOutput: new Channel() }),
+  }),
   previewDiscard: (path: string, files: string[]) => command<DiscardFile[]>('preview_discard', { path, files }),
   discard: (path: string, files: DiscardFile[]) => command<ActionResult>('discard_files', { path, files }),
   backupDiscard: (path: string, files: DiscardFile[]) => command<ActionResult>('discard_files', { path, files, backup: true }),
