@@ -13,7 +13,7 @@ import type { GitTaskRequest } from './lib/api';
 import { changedPaths, fileName, keepLoadedHistory } from './lib/display';
 import { LocalUpdateContext, retainEqual } from './lib/local-updates';
 import { defaultPreferences, readPreferences, savePreferences } from './lib/preferences';
-import { defaultFileView, fileExtension, type OpenMethod } from './lib/file-preview';
+import { defaultFileView, fileExtension, previewType, type OpenMethod } from './lib/file-preview';
 import { OpenWithDialog } from './components/OpenWithDialog';
 import { OpenDefaultsDialog } from './components/OpenDefaultsDialog';
 import { formatShortcut, matchesShortcut, ShortcutContext, type ShortcutAction } from './lib/shortcuts';
@@ -33,6 +33,7 @@ import { CommitForm } from './components/CommitForm';
 import { ExitGuard } from './components/ExitGuard';
 import type { CommitSync, ProjectPreferences, HistoryFilters } from './types';
 import { Directory } from './components/Directory';
+import { RenameEntryDialog } from './components/RenameEntryDialog';
 import type { DocumentSelection } from './components/DocumentViewer';
 import type { SaveFile } from './components/FileEditor';
 import { ConfirmationDialog } from './components/ConfirmationDialog';
@@ -67,6 +68,10 @@ const initialHistoryScope: HistoryScope = { revision: 'HEAD', label: 'HEAD', div
 
 function currentHistoryScope(repository: Repository): HistoryScope {
   return { revision: repository.detached ? 'HEAD' : `refs/heads/${repository.branch}`, label: repository.branch, divergence: false };
+}
+
+function containsPath(entry: DirectoryEntry, file: string) {
+  return file === entry.path || (entry.directory && file.startsWith(entry.path + '/'));
 }
 
 async function historyPage(path: string, scope: HistoryScope, skip: number, query: string, fetchRemote = true) {
@@ -127,7 +132,8 @@ function Workbench() {
   const logId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [picker, setPicker] = useState<'commands' | 'files' | null>(null);
-  const [openWith, setOpenWith] = useState<{ file: string; failure?: string } | null>(null);
+  const [openWith, setOpenWith] = useState<{ file: string; directory?: boolean; failure?: string } | null>(null);
+  const [renaming, setRenaming] = useState<DirectoryEntry | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [pathInput, setPathInput] = useState('');
@@ -194,6 +200,7 @@ function Workbench() {
   const draftKey = repository ? amend ? repository.path + '\0' + repository.head : repository.path : '';
   const message = drafts[draftKey] ?? (amend ? repository?.headMessage ?? '' : '');
   const locked = Boolean(busy) || loading || Boolean(repository && terminalRuns[repository.path]);
+  const editorLocked = locked || Boolean(modal || confirmation || renaming);
   const upstreamRemote = localBranches.find(b => b.current)?.upstreamRemote;
   const pushRemote = [project.remote, upstreamRemote].find(name => name && repository?.remotes.some(r => r.name === name)) ?? repository?.remotes[0]?.name ?? '';
 
@@ -293,7 +300,7 @@ function Workbench() {
       if (reason === 'manual') setRemoteRevision((value) => value + 1);
       if (previous?.head !== next.head || previous?.branch !== next.branch) setAmend(false);
       if (switched) {
-        setConfirmation(null); setModal(null);
+        setConfirmation(null); setModal(null); setRenaming(null);
         setTabs([]); setEditorId(''); setTab('history'); setAmend(false); setOpenWith(null);
 
         setCommitTabOpen(false); setInspectedCommit(null); setRightTab((previous) => previous === 'commit' ? 'changes' : previous);
@@ -543,6 +550,67 @@ function Workbench() {
     setConfirmation({ title: '撤销变更块',
       description: `将撤销 ${selected.path} 的第 ${hunk + 1} 个变更块。其他变更块及暂存内容保留。\n被丢弃的内容无法通过 RepoNook 恢复。`,
       confirmAction: '撤销', onConfirm: apply,
+    });
+  };
+  const afterEntryChange = (entry: DirectoryEntry, destination?: string) => {
+    setRenaming(null); setConfirmation(null);
+    if (conflictFile && containsPath(entry, conflictFile)) closeConflict();
+    const next: EditorTab[] = [];
+    let selected = editorId;
+    for (const item of tabs) {
+      if (!containsPath(entry, item.file.path) || (item.kind === 'diff' && (item.file.commit || item.file.staged))) {
+        next.push(item);
+      } else if (destination && item.kind === 'document' && item.file.mode === 'file') {
+        const file = { ...item.file, path: destination + item.file.path.slice(entry.path.length) };
+        if (file.view === 'preview' && !previewType(file.path)) file.view = 'editor';
+        const updated = createTab({ kind: 'document', file });
+        if (item.id === editorId) selected = updated.id;
+        if (!tabs.some(other => other.id === updated.id)) next.push({ ...updated, pinned: item.pinned });
+      }
+    }
+    setTabs(next);
+    if (!next.some(item => item.id === selected)) selected = next.at(-1)?.id ?? '';
+    setEditorId(selected);
+    if (!selected && tab === 'editor') setTab('history');
+    if (entry.directory && repository) setPreferences(previous => {
+      const prefix = repository.path + ':directory:';
+      const collapsedFiles = { ...previous.collapsedFiles };
+      for (const [key, value] of Object.entries(previous.collapsedFiles)) {
+        if (!key.startsWith(prefix) || !containsPath(entry, key.slice(prefix.length))) continue;
+        delete collapsedFiles[key];
+        if (destination) collapsedFiles[prefix + destination + key.slice(prefix.length + entry.path.length)] = value;
+      }
+      return { ...previous, collapsedFiles };
+    });
+  };
+  const renameEntry = (name: string) => {
+    if (!repository || locked || !renaming) return;
+    const { path, directory } = renaming;
+    const destination = path.slice(0, path.lastIndexOf('/') + 1) + name;
+    void perform('重命名', () => api.renameEntry(repository.path, path, directory, name), {
+      after: () => afterEntryChange(renaming, destination),
+    });
+  };
+  const entryAction = (entry: DirectoryEntry, action: 'rename' | 'delete' | 'manager') => {
+    if (!repository || locked) return;
+    if (action === 'manager') {
+      void api.openInFileManager(repository.path, entry.path).catch(report);
+      return;
+    }
+    const drafts = pending.filter(item => containsPath(entry, item.file.path)).map(editorLabel);
+    if (conflictDirty && conflictFile && containsPath(entry, conflictFile)) drafts.push('冲突 · ' + conflictFile);
+    if (drafts.length) {
+      report({ message: '有未保存的编辑，请先保存或关闭相关文件', details: drafts.join('\n') });
+      return;
+    }
+    if (action === 'rename') { setRenaming(entry); return; }
+    setConfirmation({
+      title: entry.directory ? '删除文件夹' : '删除文件',
+      description: `确定将“${entry.path}”${entry.directory ? '及其所有内容' : ''}移入回收站吗？`,
+      confirmAction: '删除',
+      onConfirm: () => void perform('删除', () => api.deleteEntry(repository.path, entry.path, entry.directory), {
+        after: () => afterEntryChange(entry),
+      }),
     });
   };
   const ignoreItem = (entry: DirectoryEntry) => {
@@ -954,14 +1022,14 @@ function Workbench() {
           const key = item.instance;
           return item.kind === 'diff' ? <DiffTab key={key} path={repository.path} item={item} revision={changesRevision} hidden={hidden}
             query={commitTabOpen && item.file.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
-            locked={locked || Boolean(modal || confirmation)} onDirty={onDirty} onSave={saveFile} onHistory={openLineHistory}
+            locked={editorLocked} onDirty={onDirty} onSave={saveFile} onHistory={openLineHistory}
             edit={() => openDocument({ path: item.file.path, mode: 'file', view: 'editor' })} onHunk={applyDiffHunk} />
           : <DocumentViewer key={key} repositoryPath={repository.path} selection={item.file} hidden={hidden} onHistory={browseHistory}
             onOpenWith={() => chooseOpenMethod(item.file.path)}
             onEdit={editorPath ? () => { void api.openExternalEditor(repository.path, item.file.path).catch(report); } : undefined}
-            busy={locked} onSave={saveFile} onDirty={onDirty} saveRef={item.save} session={item.session} onLineHistory={openLineHistory} />;
+            busy={editorLocked} onSave={saveFile} onDirty={onDirty} saveRef={item.save} session={item.session} onLineHistory={openLineHistory} />;
         })}
-        {repository && conflictFile && <ConflictEditor key={`${repository.path}\0${conflictFile}`} repository={repository.path} file={conflictFile} active={tab === 'conflict' && !loading} locked={locked || Boolean(modal || confirmation)}
+        {repository && conflictFile && <ConflictEditor key={`${repository.path}\0${conflictFile}`} repository={repository.path} file={conflictFile} active={tab === 'conflict' && !loading} locked={editorLocked}
           layout={preferences.conflictLayout} onLayout={(conflictLayout) => patchPreferences({ conflictLayout })}
           onDirty={setConflictDirty} onResolved={closeConflict} onDiscardDraft={discardConflictDraft} perform={perform} onEdit={editorPath ? () => { void api.openExternalEditor(repository.path, conflictFile).catch(report); } : undefined} />}
       </div><WorkbenchPanel repository={repository} logs={logs} showOutput={preferences.showOutput} height={layout.outputHeight} maxHeight={layout.maxHeight} collapsed={!repository ? !logs.length : project.hideBottom} theme={preferences.theme} fontSize={preferences.fontSize} terminalRequest={terminalRequest} outputRequest={outputRequest} liveOutput={gitTask?.output}
@@ -981,7 +1049,7 @@ function Workbench() {
             collapsed={fileTreeCollapsed('history')} onToggle={(path) => toggleFileTree('history', path)} onOpen={openFile} onError={report} /> : <p className="panel-hint">选择提交，查看详情和变更文件。</p>}
         </div>}
         {repository ? <Directory key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)}
-          onOpen={entry => void openWorktree(entry.path)} onOpenWith={chooseOpenMethod}
+          onOpen={entry => void openWorktree(entry.path)} onOpenWith={entry => setOpenWith({ file: entry.path, directory: entry.directory })} onEntryAction={entryAction}
           onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}
         <div className="git-changes-content" hidden={rightTab !== 'changes'}><div className="changes-branch"><GitBranch size={14} /><strong className="ellipsis">{repository?.branch ?? '未打开仓库'}</strong>{repository && <span className="count">{repository.files.length}</span>}</div>{repository?.operation && <div className="operation-state"><strong>正在进行 {repository.operation}</strong><p>{conflicted ? '打开未合并的文件，接受合并后继续。' : emptyCherryPick ? '当前挑拣没有待提交的更改。' : '可继续完成或中止当前操作。'}</p><div>{emptyCherryPick ? <button disabled={locked} onClick={actions.skipEmptyCherryPick}>跳过空提交</button> : <button disabled={locked || conflicted} onClick={actions.continueOperation}>继续操作</button>}<button disabled={locked} onClick={actions.abortOperation}>中止操作</button></div></div>}
         <div className="changes-scroll">
@@ -1005,8 +1073,9 @@ function Workbench() {
       <button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
     {success && !locked && <div role="status" className="task-success"><CircleCheck size={15}/><span className="ellipsis">{success}</span></div>}
     {actions.dialogs}
+    {renaming && <RenameEntryDialog entry={renaming} busy={locked} onRename={renameEntry} onClose={() => setRenaming(null)} />}
     {openWith && repository && <OpenWithDialog key={openWith.file} repository={repository.path} {...openWith}
-      saved={preferences.openDefaults[fileExtension(openWith.file)]}
+      saved={openWith.directory ? undefined : preferences.openDefaults[fileExtension(openWith.file)]}
       onOpen={(method, remember) => openWorktree(openWith.file, method, remember)}
       onReset={() => setOpenDefault(openWith.file)} onClose={() => setOpenWith(null)} />}
     {picker && <QuickPicker key={picker} path={picker === 'files' ? repository?.path : undefined} onClose={() => setPicker(null)}

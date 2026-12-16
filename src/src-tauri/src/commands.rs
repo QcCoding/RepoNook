@@ -251,6 +251,38 @@ pub async fn copy_files(window: tauri::Window, path: String, files: Vec<String>)
 }
 
 #[tauri::command]
+pub async fn open_in_file_manager(path: String, file: String) -> AppResult<()> {
+    read_repository(path, move |root| git::open_in_file_manager(root, &file)).await
+}
+
+#[tauri::command]
+pub async fn rename_entry(
+    state: State<'_, BackendState>,
+    path: String,
+    file: String,
+    directory: bool,
+    name: String,
+) -> AppResult<ActionResult> {
+    with_repository(state.inner().clone(), path, move |root| {
+        git::rename_entry(root, &file, directory, &name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_entry(
+    state: State<'_, BackendState>,
+    path: String,
+    file: String,
+    directory: bool,
+) -> AppResult<ActionResult> {
+    with_repository(state.inner().clone(), path, move |root| {
+        git::delete_entry(root, &file, directory)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_changed_files(
     state: State<'_, BackendState>,
     path: String,

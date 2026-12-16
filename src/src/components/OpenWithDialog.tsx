@@ -7,6 +7,7 @@ import { Dialog } from './Dialog';
 interface Props {
   repository: string;
   file: string;
+  directory?: boolean;
   saved?: OpenMethod;
   failure?: string;
   onOpen: (method: OpenMethod, remember: boolean) => Promise<void>;
@@ -14,7 +15,9 @@ interface Props {
   onClose: () => void;
 }
 
-function matches(a: OpenMethod, b: OpenMethod) {
+type Choice = OpenMethod | 'manager';
+
+function matches(a: Choice, b: Choice) {
   if (typeof a === 'string' || typeof b === 'string') return a === b;
   return a.kind === 'system' ? b.kind === 'system' && a.id === b.id : b.kind === 'custom' && a.path === b.path;
 }
@@ -23,23 +26,24 @@ export function OpenWithDialog({ onClose, ...props }: Props) {
   const [busy, setBusy] = useState(false);
   return <Dialog title="打开方式" className="open-with" busy={busy} onClose={onClose}>
     <div className="open-with-file ellipsis" title={props.file}>{props.file}</div>
-    <OpenMethodPicker {...props} busy={busy} setBusy={setBusy} />
+    <OpenMethodPicker {...props} onClose={onClose} busy={busy} setBusy={setBusy} />
   </Dialog>;
 }
 
 type PickerProps = { busy: boolean; setBusy: (value: boolean) => void } & (
-  | Omit<Props, 'onClose'>
+  | Props
   | { extension: string; saved?: OpenMethod; onChange: (method: OpenMethod) => void; onReset: () => void }
 );
 
 export function OpenMethodPicker(props: PickerProps) {
   const { busy, setBusy, saved, onReset } = props;
   const settings = 'extension' in props;
-  const ext = settings ? props.extension : fileExtension(props.file);
-  const fallback = defaultExtensionView(ext);
+  const directory = !settings && props.directory;
+  const ext = settings ? props.extension : directory ? '' : fileExtension(props.file);
+  const fallback = directory ? 'manager' : defaultExtensionView(ext);
   const current = saved ?? fallback;
   const failure = settings ? undefined : props.failure;
-  const [temporary, setTemporary] = useState<OpenMethod>(failure ? fallback : current);
+  const [temporary, setTemporary] = useState<Choice>(failure ? fallback : current);
   const method = settings ? current : temporary;
   const [custom, setCustom] = useState('');
   const [apps, setApps] = useState<FileApplication[]>();
@@ -69,8 +73,8 @@ export function OpenMethodPicker(props: PickerProps) {
   const savedApp = apps?.find(app => app.id === systemDefault?.id);
   const savedPath = typeof pinned === 'object' && pinned.kind === 'custom' ? pinned.path : '';
   const canOpen = !busy && (typeof method === 'string' || method.kind === 'custom' || apps?.some(app => app.id === method.id));
-  const select = (value: OpenMethod) => {
-    if (settings) props.onChange(value);
+  const select = (value: Choice) => {
+    if (settings && value !== 'manager') props.onChange(value);
     else setTemporary(value);
     setError('');
   };
@@ -85,11 +89,15 @@ export function OpenMethodPicker(props: PickerProps) {
   const open = async (remember: boolean) => {
     if (settings || !canOpen) return;
     setBusy(true);
-    try { await props.onOpen(method, remember); }
-    catch (reason) { setError(asError(reason).message); setBusy(false); }
+    try {
+      if (method === 'manager') {
+        await api.openInFileManager(props.repository, props.file);
+        props.onClose();
+      } else await props.onOpen(method, remember);
+    } catch (reason) { setError(asError(reason).message); setBusy(false); }
   };
-  const option = (value: OpenMethod, icon: ReactNode, hint?: string, disabled = false) => {
-    const label = openMethodName(value);
+  const option = (value: Choice, icon: ReactNode, hint?: string, disabled = false) => {
+    const label = value === 'manager' ? '文件管理器' : openMethodName(value);
     const checked = matches(method, value);
     return <label key={typeof value === 'string' ? value : value.kind === 'system' ? 'system-' + value.id : 'custom-' + value.path}
       className={checked ? 'chosen' : ''} title={hint ?? label}>
@@ -107,16 +115,18 @@ export function OpenMethodPicker(props: PickerProps) {
   return <>
     {error && <div className="inline-notice" role="alert">{error}</div>}
     <div ref={list} className="open-with-list" role="radiogroup" aria-label="选择打开方式">
-      {option('editor', <FilePenLine size={16} />)}
-      {option('preview', <Eye size={16} />, supportsPreview ? undefined : '此格式不支持预览', !supportsPreview)}
-      {option('hex', <Binary size={16} />)}
+      {directory ? option('manager', <FolderOpen size={16} />) : <>
+        {option('editor', <FilePenLine size={16} />)}
+        {option('preview', <Eye size={16} />, supportsPreview ? undefined : '此格式不支持预览', !supportsPreview)}
+        {option('hex', <Binary size={16} />)}
+      </>}
       <hr />
       {savedApp && appOption(savedApp)}
       {systemDefault && apps && !savedApp && option(systemDefault, <AppWindow size={16} />, '不可用', true)}
       {savedPath && customOption(savedPath)}
       {custom && custom !== savedPath && customOption(custom)}
       {apps?.filter(app => app !== savedApp).map(appOption)}
-      {!apps?.length && <p className="muted" role="status">{warning || (apps ? '系统未提供关联应用' : '正在查询系统应用…')}</p>}
+      {!apps?.length && (!directory || !apps || warning) && <p className="muted" role="status">{warning || (apps ? '系统未提供关联应用' : '正在查询系统应用…')}</p>}
     </div>
     <div className="open-with-tools">
       <button disabled={busy} onClick={chooseCustom}><FolderOpen size={15} />自定义打开应用…</button>
@@ -125,7 +135,7 @@ export function OpenMethodPicker(props: PickerProps) {
       }}><RotateCcw size={14} />恢复默认</button>}
     </div>
     {!settings && <div className="dialog-actions">
-      <span className="muted ellipsis">{ext ? ext + ' 文件 · 仅限 RepoNook' : '无后缀文件仅本次生效'}</span>
+      <span className="muted ellipsis">{directory ? '文件夹仅本次生效' : ext ? ext + ' 文件 · 仅限 RepoNook' : '无后缀文件仅本次生效'}</span>
       <button disabled={!canOpen} onClick={() => void open(false)}>仅本次</button>
       {ext && <button className="primary" disabled={!canOpen} onClick={() => void open(true)}>设为默认并打开</button>}
     </div>}

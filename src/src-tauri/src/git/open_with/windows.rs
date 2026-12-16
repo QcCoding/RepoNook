@@ -47,6 +47,7 @@ fn with_handlers<T>(
 ) -> AppResult<T> {
     let ext = match query {
         Association::Extension(ext) => ext,
+        Association::File(path) if path.is_dir() => return action(Vec::new()),
         Association::File(path) => match path.extension().and_then(|s| s.to_str()) {
             Some(ext) if !ext.is_empty() => ext,
             _ => return action(Vec::new()),

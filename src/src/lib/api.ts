@@ -41,6 +41,10 @@ export const api = {
   directoryChildren: (path: string, directory: string) => command<DirectoryEntry[]>('get_directory_children', { path, directory }),
   checkCopyFiles: (path: string, files: string[]) => command<void>('check_copy_files', { path, files }),
   copyFiles: (path: string, files: string[]) => command<void>('copy_files', { path, files }),
+  openInFileManager: (path: string, file: string) => command<void>('open_in_file_manager', { path, file }),
+  renameEntry: (path: string, file: string, directory: boolean, name: string) =>
+    command<ActionResult>('rename_entry', { path, file, directory, name }),
+  deleteEntry: (path: string, file: string, directory: boolean) => command<ActionResult>('delete_entry', { path, file, directory }),
   changedFiles: (path: string) => command<FileStatus[]>('get_changed_files', { path }),
   readFile: (path: string, file: string) => command<FileDiff>('read_file', { path, file }),
   readHexPage: (path: string, file: string, offset: number) =>

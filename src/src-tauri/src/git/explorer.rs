@@ -30,19 +30,21 @@ pub(super) fn entry_path(root: &Path, file: &str) -> AppResult<PathBuf> {
     Ok(target)
 }
 
+pub(super) fn worktree_entry_path(root: &Path, file: &str) -> AppResult<PathBuf> {
+    let target = entry_path(root, file)?;
+    if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() || m.is_dir()) {
+        return Err(AppError::new("文件或文件夹不存在或不可访问", file));
+    }
+    Ok(target)
+}
+
 pub fn clipboard_paths(root: &Path, files: &[String]) -> AppResult<Vec<String>> {
     if files.is_empty() {
         return Err(AppError::new("请选择要复制的文件或文件夹", ""));
     }
     files
         .iter()
-        .map(|file| {
-            let target = entry_path(root, file)?;
-            if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() || m.is_dir()) {
-                return Err(AppError::new("文件或文件夹不存在或不可访问", file));
-            }
-            Ok(display_path(&target))
-        })
+        .map(|file| worktree_entry_path(root, file).map(|target| display_path(&target)))
         .collect()
 }
 

@@ -29,6 +29,7 @@ regex = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-win = "5.5"
@@ -37,14 +38,14 @@ windows-core = "0.62"
 windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 png = "0.18"
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSImage", "NSPasteboard", "objc2-uniform-type-identifiers"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["UTType"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSFileManager", "NSURL", "NSString", "NSArray", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSFileManager", "NSError", "NSURL", "NSString", "NSArray", "NSData"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

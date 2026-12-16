@@ -12,6 +12,14 @@ export function ContextMenu({ state, onClose }: { state: ContextState; onClose: 
     const box = ref.current?.getBoundingClientRect();
     if (box) setPosition({ left: Math.max(6, Math.min(state.x, window.innerWidth - box.width - 6)), top: Math.max(6, Math.min(state.y, window.innerHeight - box.height - 6)) });
   }, [state.x, state.y]);
+  useLayoutEffect(() => {
+    const panel = ref.current?.querySelector<HTMLElement>('.context-submenu');
+    if (!panel) return;
+    panel.style.transform = '';
+    const { top, bottom } = panel.getBoundingClientRect();
+    const shift = Math.max(6 - top, Math.min(0, window.innerHeight - 6 - bottom));
+    if (shift) panel.style.transform = `translateY(${shift}px)`;
+  }, [submenu, position]);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
@@ -24,7 +32,7 @@ export function ContextMenu({ state, onClose }: { state: ContextState; onClose: 
     <button role="menuitem" title={item.hint} disabled={item.disabled} className={item.danger ? 'danger-text' : ''} aria-haspopup={item.children ? 'menu' : undefined} aria-expanded={item.children ? submenu === item.label : undefined}
       onClick={() => { if (item.children) setSubmenu(item.label); else { onClose(); item.action?.(); } }}>
       <span>{item.label}</span>{item.children && <ChevronRight size={13} />}
-    </button>{item.children && !item.disabled && submenu === item.label && <div role="menu" className={`context-submenu ${position.left > window.innerWidth / 2 ? 'opens-left' : ''}`}>{items(item.children, true)}</div>}
+    </button>{item.children && !item.disabled && submenu === item.label && <div role="menu" aria-label={item.label} className={`context-submenu ${position.left > window.innerWidth / 2 ? 'opens-left' : ''}`}>{items(item.children, true)}</div>}
   </div>);
   return createPortal(<div ref={ref} className="context-menu" role="menu" aria-label="Git 操作" style={position} onContextMenu={(event) => event.preventDefault()} onKeyDown={(event) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }

@@ -15,7 +15,7 @@ const ignored = entry('hidden.txt', { ignored: true });
 const repository = { path: 'repo', files: [] } as unknown as Repository;
 const onOpen = vi.fn(); const onToggle = vi.fn();
 const props = { repository, revision: 0, visible: true, locked: false, collapsed: { src: true }, onToggle, onOpen,
-  onOpenWith: vi.fn(), onHistory: vi.fn(), onCompare: vi.fn(), onIgnore: vi.fn(), onBlame: vi.fn() };
+  onOpenWith: vi.fn(), onEntryAction: vi.fn(), onHistory: vi.fn(), onCompare: vi.fn(), onIgnore: vi.fn(), onBlame: vi.fn() };
 
 beforeEach(() => {
   vi.resetAllMocks(); directoryChildrenCache.clear();

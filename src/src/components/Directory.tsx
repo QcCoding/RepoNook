@@ -17,12 +17,13 @@ type DirectoryRow =
 interface Props {
   repository: Repository; revision: number; visible: boolean; locked: boolean; collapsed: Record<string, boolean>;
   onToggle: (path: string) => void; onOpen: (entry: DirectoryEntry) => void;
-  onOpenWith: (file: string) => void;
+  onOpenWith: (entry: DirectoryEntry) => void;
+  onEntryAction: (entry: DirectoryEntry, action: 'rename' | 'delete' | 'manager') => void;
   onHistory: (entry: DirectoryEntry) => void; onCompare: (entry: DirectoryEntry) => void;
   onIgnore: (entry: DirectoryEntry) => void; onBlame: (entry: DirectoryEntry) => void;
 }
 
-export function Directory({ repository, revision, visible, locked, collapsed, onToggle, onOpen, onOpenWith, onHistory, onCompare, onIgnore, onBlame }: Props) {
+export function Directory({ repository, revision, visible, locked, collapsed, onToggle, onOpen, onOpenWith, onEntryAction, onHistory, onCompare, onIgnore, onBlame }: Props) {
   const localRevision = useContext(LocalUpdateContext);
   const [context, setContext] = useState<FileContextState | null>(null);
   const [selected, setSelected] = useState('');
@@ -189,12 +190,17 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     event.preventDefault(); event.stopPropagation();
     if (locked) return;
     setSelected(entry.path);
-    setContext({ x: event.clientX, y: event.clientY, files: [entry.path], items: copy => [
-      ...(!entry.directory ? [
-        { label: '打开', action: () => onOpen(entry) },
-        { label: '打开方式', action: () => onOpenWith(entry.path) },
-      ] : []),
-      copy,
+    const protectedFolder = entry.directory && !entry.expandable;
+    setContext({ x: event.clientX, y: event.clientY, files: [entry.path], items: (_, copyItems) => [
+      ...(!entry.directory ? [{ label: '打开', action: () => onOpen(entry) }] : []),
+      { label: '文件操作', children: [
+        { label: '打开方式', action: () => onOpenWith(entry) },
+        ...copyItems,
+        { label: '-' },
+        { label: '在文件管理器打开', action: () => onEntryAction(entry, 'manager') },
+        { label: '重命名', disabled: protectedFolder, action: () => onEntryAction(entry, 'rename') },
+        { label: '删除', disabled: protectedFolder, danger: true, action: () => onEntryAction(entry, 'delete') },
+      ] },
       { label: '-' },
       { label: '查看历史记录', disabled: !entry.committed && !entry.tracked, action: () => onHistory(entry) },
       { label: '与未修改版本比较', disabled: !entry.canCompare, hint: entry.canCompare ? '与 HEAD 比较，包含暂存和未暂存更改' : '仅新增或修改的普通文件可用', action: () => onCompare(entry) },

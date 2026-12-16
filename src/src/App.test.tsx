@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   previewDiscard: vi.fn(), discard: vi.fn(), applyDiffHunk: vi.fn(),
   lineAnnotations: vi.fn(), lineHistory: vi.fn(),
   checkCopyFiles: vi.fn(), copyFiles: vi.fn(),
+  openInFileManager: vi.fn(), renameEntry: vi.fn(), deleteEntry: vi.fn(),
   fileApplications: vi.fn(), extensionApplications: vi.fn(), openWithApplication: vi.fn(), chooseExecutable: vi.fn(), readHexPage: vi.fn(), filePreview: vi.fn(),
   directory: vi.fn(), directoryChildren: vi.fn(), searchDirectory: vi.fn(), commitSync: vi.fn(), changedFiles: vi.fn(), readFile: vi.fn(), saveFile: vi.fn(), fileHistory: vi.fn(), blame: vi.fn(), previewIgnore: vi.fn(), ignore: vi.fn(),
   remoteBranches: vi.fn(), fetchRemoteBranch: vi.fn(), checkoutBranch: vi.fn(), createTrackingBranch: vi.fn(),
@@ -122,6 +123,9 @@ beforeEach(() => {
   mocks.directory.mockResolvedValue([]);
   mocks.checkCopyFiles.mockResolvedValue(undefined);
   mocks.copyFiles.mockResolvedValue(undefined);
+  mocks.openInFileManager.mockResolvedValue(undefined);
+  mocks.renameEntry.mockResolvedValue({ message: '已重命名', stdout: '', stderr: '' });
+  mocks.deleteEntry.mockResolvedValue({ message: '已移入回收站', stdout: '', stderr: '' });
   mocks.searchDirectory.mockResolvedValue({ entries: [], incomplete: false });
   mocks.commitSync.mockResolvedValue({ incoming: [], outgoing: [] });
   mocks.directoryChildren.mockImplementation(async (path: string, directory: string) => {
@@ -301,6 +305,7 @@ describe('file trees and directory review', () => {
     const first = render(<App />); await open(user);
     await user.click(screen.getByRole('tab', { name: '目录' }));
     fireEvent.contextMenu(await screen.findByText('README.TXT'));
+    await user.click(screen.getByRole('menuitem', { name: '文件操作' }));
     await user.click(screen.getByRole('menuitem', { name: '打开方式' }));
     const options = within(screen.getByRole('radiogroup', { name: '选择打开方式' }));
     const app = await options.findByRole('radio', { name: 'Sample Viewer' });
@@ -1037,26 +1042,150 @@ describe('workspace interactions', () => {
     const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
     const row = await tree.findByText(folder.name);
     fireEvent.contextMenu(row);
-    await user.hover(screen.getByRole('menuitem', { name: '复制' }));
-    expect(screen.getAllByRole('menuitem').slice(1, 4).map(item => item.textContent)).toEqual(['复制文件', '相对路径', '完整路径']);
+    await user.hover(screen.getByRole('menuitem', { name: '文件操作' }));
+    const submenu = within(screen.getByRole('menu', { name: '文件操作' }));
+    expect(submenu.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+      '打开方式', '复制文件', '复制相对路径', '复制绝对路径', '在文件管理器打开', '重命名', '删除',
+    ]);
     await user.click(screen.getByRole('menuitem', { name: '复制文件' }));
     expect(mocks.copyFiles).toHaveBeenCalledWith(path, [folder.path]);
     await user.click(row);
     const child = await tree.findByText(file.name);
     const copy = async (name: string) => {
       fireEvent.contextMenu(child);
-      await user.click(screen.getByRole('menuitem', { name: '复制' }));
+      await user.click(screen.getByRole('menuitem', { name: '文件操作' }));
       await user.click(screen.getByRole('menuitem', { name }));
     };
     await copy('复制文件');
     expect(mocks.copyFiles).toHaveBeenLastCalledWith(path, [file.path]);
     expect(await navigator.clipboard.readText()).toBe('before');
-    await copy('相对路径');
+    await copy('复制相对路径');
     expect(await navigator.clipboard.readText()).toBe('文档\\新 文件 #1.txt');
-    await copy('完整路径');
+    await copy('复制绝对路径');
     expect(await navigator.clipboard.readText()).toBe('D:\\Code\\sample-project\\文档\\新 文件 #1.txt');
     expect(mocks.copyFiles).toHaveBeenCalledTimes(2);
     expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  async function directoryAction(user: ReturnType<typeof userEvent.setup>, name: string, action: string) {
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    fireEvent.contextMenu(await tree.findByText(name));
+    await user.click(screen.getByRole('menuitem', { name: '文件操作' }));
+    await user.click(within(screen.getByRole('menu', { name: '文件操作' })).getByRole('menuitem', { name: action }));
+  }
+
+  it('opens files and folders in the file manager and offers folder applications without file defaults', async () => {
+    const user = userEvent.setup();
+    const folder = directoryEntry('docs.md', { directory: true, expandable: true });
+    mocks.directory.mockResolvedValue([folder, directoryEntry('readme.md')]);
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    await directoryAction(user, 'readme.md', '在文件管理器打开');
+    expect(mocks.openInFileManager).toHaveBeenLastCalledWith(path, 'readme.md');
+    await directoryAction(user, folder.name, '在文件管理器打开');
+    expect(mocks.openInFileManager).toHaveBeenLastCalledWith(path, folder.path);
+    await directoryAction(user, folder.name, '打开方式');
+    const dialog = within(screen.getByRole('dialog', { name: '打开方式' }));
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '文件管理器' }).checked).toBe(true);
+    expect(dialog.queryByRole('radio', { name: '预览' })).toBeNull();
+    expect(dialog.queryByText('设为默认并打开')).toBeNull();
+    mocks.chooseExecutable.mockResolvedValue('D:/Apps/Code.exe');
+    await user.click(dialog.getByRole('button', { name: /自定义打开应用/ }));
+    await user.click(dialog.getByRole('button', { name: '仅本次' }));
+    expect(mocks.openWithApplication).toHaveBeenCalledWith(path, folder.path, { kind: 'custom', path: 'D:/Apps/Code.exe' });
+    expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed rename editable, then updates the directory and open file after a successful rename', async () => {
+    const user = userEvent.setup();
+    mocks.directory.mockResolvedValue([directoryEntry('draft.txt', { ignored: true, canIgnore: false })]);
+    mocks.renameEntry.mockRejectedValueOnce({ message: '已存在同名文件或文件夹' });
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    await user.click(await tree.findByText('draft.txt'));
+    await screen.findByRole('textbox', { name: '编辑文件内容' });
+    await directoryAction(user, 'draft.txt', '重命名');
+    const dialog = within(screen.getByRole('dialog', { name: '重命名' }));
+    const input = dialog.getByRole<HTMLInputElement>('textbox', { name: '新名称' });
+    expect(input.value.slice(input.selectionStart!, input.selectionEnd!)).toBe('draft');
+    fireEvent.change(input, { target: { value: '../outside.txt' } });
+    expect(dialog.getByRole<HTMLButtonElement>('button', { name: '确定重命名' }).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'taken.txt' } });
+    await user.click(dialog.getByRole('button', { name: '确定重命名' }));
+    await within(screen.getByRole('region', { name: '错误通知' })).findByText('已存在同名文件或文件夹');
+    expect(input.value).toBe('taken.txt');
+    expect(screen.getByRole('tab', { name: 'draft.txt' })).toBeTruthy();
+    mocks.directory.mockResolvedValue([directoryEntry('final.txt')]);
+    await user.click(input);
+    fireEvent.change(input, { target: { value: 'final.txt' } });
+    await user.keyboard('{Enter}');
+    expect(mocks.renameEntry).toHaveBeenLastCalledWith(path, 'draft.txt', false, 'final.txt');
+    expect(await tree.findByText('final.txt')).toBeTruthy();
+    expect(await screen.findByRole('tab', { name: 'final.txt' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.stage).not.toHaveBeenCalled();
+  });
+
+  it('renames an expanded folder with its open documents and requires confirmation before deleting it', async () => {
+    const user = userEvent.setup();
+    const folder = (name: string) => [directoryEntry(name, { directory: true, expandable: true }),
+      directoryEntry('child.txt', { path: name + '/child.txt' })];
+    mocks.directory.mockResolvedValue(folder('docs'));
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    await user.click(await tree.findByText('docs'));
+    await user.click(await tree.findByText('child.txt'));
+    await screen.findByRole('textbox', { name: '编辑文件内容' });
+    await directoryAction(user, 'docs', '重命名');
+    mocks.directory.mockResolvedValue(folder('new.docs'));
+    fireEvent.change(screen.getByRole('textbox', { name: '新名称' }), { target: { value: 'new.docs' } });
+    await user.click(screen.getByRole('button', { name: '确定重命名' }));
+    expect(mocks.renameEntry).toHaveBeenCalledWith(path, 'docs', true, 'new.docs');
+    await tree.findByText('new.docs');
+    await tree.findByText('child.txt');
+    expect(await screen.findByTitle('文件 · new.docs/child.txt')).toBeTruthy();
+    await directoryAction(user, 'new.docs', '删除');
+    const dialog = within(screen.getByRole('dialog', { name: '删除文件夹' }));
+    expect(dialog.getByText(/new.docs.*所有内容.*回收站/)).toBeTruthy();
+    expect(mocks.deleteEntry).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole('button', { name: '取消' }));
+    expect(mocks.deleteEntry).not.toHaveBeenCalled();
+    await directoryAction(user, 'new.docs', '删除');
+    mocks.deleteEntry.mockRejectedValueOnce({ message: '无法移入回收站' });
+    await user.click(screen.getByRole('button', { name: '确定删除' }));
+    await within(screen.getByRole('region', { name: '错误通知' })).findByText('无法移入回收站');
+    expect(screen.getByTitle('文件 · new.docs/child.txt')).toBeTruthy();
+    mocks.directory.mockResolvedValue([]);
+    await user.click(screen.getByRole('button', { name: '确定删除' }));
+    expect(mocks.deleteEntry).toHaveBeenCalledTimes(2);
+    expect(mocks.deleteEntry).toHaveBeenLastCalledWith(path, 'new.docs', true);
+    await waitFor(() => expect(tree.queryByText('new.docs')).toBeNull());
+    expect(screen.queryByRole('tab', { name: 'child.txt' })).toBeNull();
+  });
+
+  it('protects unsaved edits in a folder and confirms deletion of an unrelated file with a similar name', async () => {
+    const user = userEvent.setup();
+    mocks.directory.mockResolvedValue([directoryEntry('src', { directory: true, expandable: true }),
+      directoryEntry('child.txt', { path: 'src/child.txt' }), directoryEntry('src.txt')]);
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    await user.click(await tree.findByText('src'));
+    await user.click(await tree.findByText('child.txt'));
+    const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
+    changeText(editor, 'draft');
+    await directoryAction(user, 'src', '删除');
+    expect(await within(screen.getByRole('region', { name: '错误通知' })).findByText(/有未保存的编辑，请先保存/)).toBeTruthy();
+    await directoryAction(user, 'child.txt', '重命名');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.renameEntry).not.toHaveBeenCalled();
+    await directoryAction(user, 'src.txt', '删除');
+    expect(mocks.deleteEntry).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole('dialog', { name: '删除文件' })).getByRole('button', { name: '确定删除' }));
+    expect(mocks.deleteEntry).toHaveBeenCalledExactlyOnceWith(path, 'src.txt', false);
+    expect(editorView(editor).state.doc.toString()).toBe('draft');
   });
 
   it('copies all selected working files and only the current path of a staged rename', async () => {
@@ -1073,6 +1202,7 @@ describe('workspace interactions', () => {
     await user.keyboard('{Control>}'); await user.click(working.getByText('file #1.txt')); await user.keyboard('{/Control}');
     const copy = async (row: HTMLElement, name: string) => {
       fireEvent.contextMenu(row);
+      expect(screen.queryByRole('menuitem', { name: '文件操作' })).toBeNull();
       await user.click(screen.getByRole('menuitem', { name: '复制' }));
       await user.click(screen.getByRole('menuitem', { name }));
     };

@@ -23,6 +23,8 @@ pub use remotes::*;
 mod changes;
 pub use changes::*;
 mod explorer;
+mod file_operations;
+pub use file_operations::*;
 mod open_with;
 pub use open_with::*;
 mod staging;

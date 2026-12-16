@@ -34,7 +34,7 @@ enum Association<'a> {
 }
 
 pub fn file_applications(root: &Path, file: &str) -> AppResult<Vec<FileApplication>> {
-    let target = explorer::worktree_file_path(root, file)?;
+    let target = explorer::worktree_entry_path(root, file)?;
     applications(Association::File(&target))
 }
 
@@ -54,7 +54,7 @@ fn applications(query: Association<'_>) -> AppResult<Vec<FileApplication>> {
 }
 
 pub fn open_with_application(root: &Path, file: &str, app: OpenApplication) -> AppResult<()> {
-    let target = explorer::worktree_file_path(root, file)?;
+    let target = explorer::worktree_entry_path(root, file)?;
     match app {
         OpenApplication::System { id } => platform::open(&target, &id),
         OpenApplication::Custom { path } => {

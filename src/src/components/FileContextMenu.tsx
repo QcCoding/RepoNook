@@ -7,7 +7,7 @@ export interface FileContextState {
   x: number;
   y: number;
   files: string[];
-  items: (copy: ContextAction) => ContextAction[];
+  items: (copy: ContextAction, copyItems: ContextAction[]) => ContextAction[];
 }
 
 function pathText(root: string, files: string[], absolute: boolean) {
@@ -36,10 +36,13 @@ export function FileContextMenu({ root, state, onClose }: { root: string; state:
     try { await write(); } catch (error) { notifyError(error); }
   };
   const copyPaths = (absolute: boolean) => navigator.clipboard.writeText(pathText(root, files, absolute));
+  const native = { label: '复制文件', disabled: hint !== undefined, hint, action: copy(() => api.copyFiles(root, files)) };
+  const relative = copy(() => copyPaths(false));
+  const absolute = copy(() => copyPaths(true));
   const items = state.items({ label: '复制', children: [
-    { label: '复制文件', disabled: hint !== undefined, hint, action: copy(() => api.copyFiles(root, files)) },
-    { label: '相对路径', action: copy(() => copyPaths(false)) },
-    { label: '完整路径', action: copy(() => copyPaths(true)) },
-  ] });
+    native, { label: '相对路径', action: relative }, { label: '完整路径', action: absolute },
+  ] }, [
+    native, { label: '复制相对路径', action: relative }, { label: '复制绝对路径', action: absolute },
+  ]);
   return <ContextMenu state={{ x, y, items }} onClose={onClose} />;
 }
