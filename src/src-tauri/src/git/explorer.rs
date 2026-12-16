@@ -30,6 +30,22 @@ pub(super) fn entry_path(root: &Path, file: &str) -> AppResult<PathBuf> {
     Ok(target)
 }
 
+pub fn clipboard_paths(root: &Path, files: &[String]) -> AppResult<Vec<String>> {
+    if files.is_empty() {
+        return Err(AppError::new("请选择要复制的文件或文件夹", ""));
+    }
+    files
+        .iter()
+        .map(|file| {
+            let target = entry_path(root, file)?;
+            if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() || m.is_dir()) {
+                return Err(AppError::new("文件或文件夹不存在或不可访问", file));
+            }
+            Ok(display_path(&target))
+        })
+        .collect()
+}
+
 pub fn open_external_editor(path: &Path, file: &str) -> AppResult<()> {
     let mut settings = crate::settings::current();
     let editor = settings
@@ -39,17 +55,25 @@ pub fn open_external_editor(path: &Path, file: &str) -> AppResult<()> {
     if editor.is_empty() {
         return Err(AppError::new("请先在设置中选择外部编辑器", ""));
     }
+    launch_application(&editor, &worktree_file_path(path, file)?)
+}
+
+pub(super) fn worktree_file_path(path: &Path, file: &str) -> AppResult<PathBuf> {
     let target = entry_path(path, file)?;
-    if !target.is_file() {
+    if !fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
         return Err(AppError::new("此文件不存在或不是普通文件", file));
     }
+    Ok(target)
+}
+
+pub(super) fn launch_application(editor: &str, target: &Path) -> AppResult<()> {
     let mut child = Command::new(editor)
-        .arg(display_path(&target))
+        .arg(display_path(target))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| AppError::new("无法启动外部编辑器", error.to_string()))?;
+        .map_err(|error| AppError::new("无法启动外部应用", error.to_string()))?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -346,11 +370,32 @@ fn mark_ignored(path: &Path, entries: &mut [DirectoryEntry]) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+pub struct HexPage {
+    pub size: u64,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+pub fn read_hex_page(path: &Path, file: &str, offset: u64) -> AppResult<HexPage> {
+    use std::io::{Seek, SeekFrom};
+    const PAGE_SIZE: u64 = 4096;
+    let mut input = fs::File::open(worktree_file_path(path, file)?)?;
+    let size = input.metadata()?.len();
+    // Refreshing after truncation should land on the last remaining page.
+    let offset = offset.min(size.saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE;
+    input.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    input.take(PAGE_SIZE).read_to_end(&mut bytes)?;
+    Ok(HexPage {
+        size,
+        offset,
+        bytes,
+    })
+}
+
 pub fn read_worktree_file(path: &Path, file: &str) -> AppResult<FileDiff> {
-    let target = entry_path(path, file)?;
-    if !fs::symlink_metadata(&target)?.is_file() {
-        return Err(AppError::new("请选择普通文件", file));
-    }
+    let target = worktree_file_path(path, file)?;
     let mut bytes = Vec::new();
     fs::File::open(target)?
         .take(MAX_DIFF_BYTES as u64 + 1)

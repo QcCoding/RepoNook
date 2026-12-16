@@ -1,11 +1,5 @@
+import { changeText, editorView, selectText } from '../lib/editor-test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-// jsdom has no layout engine, but CodeMirror measures the caret after input.
-if (!Range.prototype.getClientRects) {
-  Object.defineProperties(Range.prototype, {
-    getClientRects: { value: () => [] },
-    getBoundingClientRect: { value: () => new DOMRect() },
-  });
-}
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FileEditor } from './FileEditor';
 import { DiffViewer } from './DiffViewer';
@@ -40,19 +34,19 @@ it('reconstructs the right snapshot without borrowing left newline markers or re
 it('follows the caret rather than mouse movement, caches attribution and marks edits uncommitted', async () => {
   render(<FileEditor {...props} lineHistory={{ repository: 'repo', onOpen: vi.fn() }} />);
   await waitFor(() => expect(screen.getByRole('button', { name: '第 1 行提交历史' }).getAttribute('title')).toContain('Author 1'));
-  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
+  const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
   fireEvent.mouseMove(editor, { clientY: 90 });
   expect(screen.getByRole('button', { name: '第 1 行提交历史' })).toBeTruthy();
-  editor.setSelectionRange(8, 8); fireEvent.select(editor);
+  selectText(editor, 8);
   expect(screen.getByRole('button', { name: '第 2 行提交历史' }).getAttribute('title')).toContain('Author 2');
   expect(mocks.annotations).toHaveBeenCalledTimes(1);
-  fireEvent.change(editor, { target: { value: 'inserted\nline 1\nchanged\nline 3' } });
-  editor.setSelectionRange(18, 18); fireEvent.select(editor);
+  changeText(editor, 'inserted\nline 1\nchanged\nline 3');
+  selectText(editor, 18);
   expect(screen.getByRole('button', { name: '第 3 行提交历史' }).getAttribute('title')).toContain('未提交');
   fireEvent.click(screen.getByRole('button', { name: '第 3 行提交历史' }));
   await screen.findByText('当前行有未提交修改，以下展示修改前对应行的历史。');
   expect(mocks.history).toHaveBeenCalledWith('repo', 'previous.txt', '2'.repeat(40), 6, 0);
-  editor.setSelectionRange(10, 10); fireEvent.select(editor);
+  selectText(editor, 10);
   expect(screen.getByRole('button', { name: '第 2 行提交历史' }).getAttribute('title')).toContain('Author 1');
   expect(mocks.annotations).toHaveBeenCalledTimes(1);
 });
@@ -64,41 +58,37 @@ it('shows only an info icon in the numbered gutter and lets saved uncommitted li
   await waitFor(() => expect(icon.getAttribute('title')).toContain('未提交修改'));
   expect(icon.textContent).toBe('');
   expect(icon.querySelector('.lucide-info')).toBeTruthy();
-  expect(icon.closest('.file-editor-gutter')).toBeTruthy();
-  expect(Array.from(container.querySelectorAll('.file-editor-line-number'), node => node.textContent)).toEqual(['', '2', '3']);
+  expect(icon.closest('.cm-gutters')).toBeTruthy();
+  expect(Array.from(container.querySelectorAll('.cm-lineNumbers .cm-gutterElement:not(.cm-gutterElement[style*="visibility: hidden"])'), node => node.textContent)).toEqual(['', '2', '3']);
   fireEvent.click(icon);
   await screen.findByText(/Detailed explanation/);
   expect(mocks.history).toHaveBeenCalledWith('repo', 'before.txt', 'a'.repeat(40), 12, 0);
-  const editor = container.querySelector('textarea')!;
+  const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
   fireEvent.wheel(screen.getByRole('dialog'), { deltaY: 120 });
-  expect(editor.scrollTop).toBe(0);
-  editor.setSelectionRange(8, 8); fireEvent.select(editor);
-  expect(Array.from(container.querySelectorAll('.file-editor-line-number'), node => node.textContent)).toEqual(['1', '', '3']);
+  expect(editorView(editor).scrollDOM.scrollTop).toBe(0);
+  selectText(editor, 8);
+  expect(Array.from(container.querySelectorAll('.cm-lineNumbers .cm-gutterElement:not(.cm-gutterElement[style*="visibility: hidden"])'), node => node.textContent)).toEqual(['1', '', '3']);
 });
 
 it('does not attach a neighboring history to a newly inserted line', async () => {
   render(<FileEditor {...props} lineHistory={{ repository: 'repo', onOpen: vi.fn() }} />);
   await waitFor(() => expect(screen.getByRole('button', { name: '第 1 行提交历史' }).getAttribute('title')).toContain('Author 1'));
-  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
-  fireEvent.change(editor, { target: { value: 'brand new\n' + props.original } });
-  editor.setSelectionRange(2, 2); fireEvent.select(editor);
+  const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
+  changeText(editor, 'brand new\n' + props.original);
+  selectText(editor, 2);
   fireEvent.click(screen.getByRole('button', { name: '第 1 行提交历史' }));
   expect(screen.getByText('当前行是新增内容，尚无对应的提交历史。')).toBeTruthy();
   expect(mocks.history).not.toHaveBeenCalled();
 });
 
-it('matches the backdrop viewport to the input and scrolls a bounded set of line numbers', () => {
-  const original = Array.from({ length: 2000 }, (_, index) => `line ${index + 1}`).join('\n');
-  const { container } = render(<FileEditor {...props} original={original} />);
-  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
-  Object.defineProperty(editor, 'clientHeight', { configurable: true, value: 380 });
-  fireEvent.scroll(editor, { target: { scrollTop: 1000, scrollLeft: 100 } });
-  const backdrop = container.querySelector<HTMLPreElement>('.file-editor-text pre')!;
-  expect(backdrop.style.height).toBe('380px');
-  expect(backdrop.scrollTop).toBe(1000);
-  expect(backdrop.scrollLeft).toBe(100);
-  expect(container.querySelector<HTMLElement>('[data-line="45"]')!.style.top).toBe('20px');
-  expect(container.querySelectorAll('.file-editor-line-number').length).toBeLessThan(30);
+it('virtualizes large files with line numbers in the editor scroll container', () => {
+  const original = Array.from({ length: 2000 }, (_, index) => 'line ' + (index + 1)).join('\n');
+  render(<FileEditor {...props} original={original} />);
+  const view = editorView(screen.getByRole('textbox', { name: '编辑文件内容' }));
+  expect(view.state.doc.lines).toBe(2000);
+  expect(view.scrollDOM.querySelector('.cm-lineNumbers')).toBeTruthy();
+  expect(view.scrollDOM.querySelectorAll('.cm-line').length).toBeLessThan(200);
+  expect(view.scrollDOM.querySelectorAll('.cm-gutterElement').length).toBeLessThan(200);
 });
 
 it('loads history on demand, opens an exact historical file/line and reuses loaded history', async () => {
@@ -127,8 +117,8 @@ it('ignores an old line history response after the caret changes', async () => {
   render(<FileEditor {...props} lineHistory={{ repository: 'repo', onOpen: vi.fn() }} />);
   await waitFor(() => expect(screen.getByRole('button', { name: '第 1 行提交历史' }).getAttribute('title')).toContain('Author 1'));
   fireEvent.click(screen.getByRole('button', { name: '第 1 行提交历史' }));
-  const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
-  editor.setSelectionRange(8, 8); fireEvent.select(editor);
+  const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
+  selectText(editor, 8);
   await act(async () => finish({ entries: [entry()], hasMore: false, incomplete: false }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('button', { name: '第 2 行提交历史' }).getAttribute('title')).toContain('Author 2');

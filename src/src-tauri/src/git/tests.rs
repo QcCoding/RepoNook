@@ -1,30 +1,6 @@
 use super::*;
 use tempfile::{tempdir, TempDir};
 
-#[test]
-fn session_backup_protects_new_edits_and_restores_untracked_files() {
-    let repo = fixture();
-    let root = repo.path();
-    add_commit(root, "a.txt", "old\n");
-    fs::write(root.join("a.txt"), "modified\n").unwrap();
-    fs::write(root.join("b.txt"), [0, 1, 2]).unwrap();
-    let slot = RecoverySlot::default();
-    let files = preview_discard(root, &["a.txt".into(), "b.txt".into()]).unwrap();
-    backup_discard(root, &files, &slot).unwrap();
-    assert!(!root.join("b.txt").exists());
-    fs::write(root.join("b.txt"), "other").unwrap();
-    assert!(recover_discard(root, &slot).is_err());
-    assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "other");
-    fs::remove_file(root.join("b.txt")).unwrap();
-    recover_discard(root, &slot).unwrap();
-    assert_eq!(
-        fs::read_to_string(root.join("a.txt")).unwrap(),
-        "modified\n"
-    );
-    assert_eq!(fs::read(root.join("b.txt")).unwrap(), [0, 1, 2]);
-    assert!(recover_discard(root, &slot).is_err());
-}
-
 fn fixture() -> TempDir {
     let folder = tempdir().unwrap();
     run(folder.path(), ["init", "-b", "main"], "init").unwrap();
@@ -257,11 +233,16 @@ fn stash_line_history_carries_separate_tracked_and_untracked_versions() {
 }
 
 #[test]
-fn outgoing_commits_follow_the_selected_branch_upstream_not_commit_order() {
+fn commit_sync_and_history_follow_the_selected_branch_not_the_checkout() {
     let repo = fixture();
     let path = repo.path();
-    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    let assert_synced = |revision| {
+        let markers = commit_sync(path, revision).unwrap();
+        assert!(markers.incoming.is_empty() && markers.outgoing.is_empty());
+    };
+    assert_synced(None);
     add_commit(path, "base.txt", "base");
+    let base = head(path);
     run(path, ["branch", "incoming"], "branch").unwrap();
     run(path, ["branch", "no-upstream"], "branch").unwrap();
     add_commit(path, "local.txt", "local");
@@ -288,32 +269,162 @@ fn outgoing_commits_follow_the_selected_branch_upstream_not_commit_order() {
         "config",
     )
     .unwrap();
-    assert_eq!(
-        outgoing_commits(path, Some("refs/heads/main")).unwrap(),
-        [local.clone()]
-    );
-    assert!(outgoing_commits(path, None).unwrap().is_empty());
-    assert!(outgoing_commits(path, Some("refs/heads/no-upstream"))
-        .unwrap()
-        .is_empty());
-    assert!(outgoing_commits(path, Some("refs/remotes/origin/main"))
-        .unwrap()
-        .is_empty());
+    let selected = Some("refs/heads/main");
+    let markers = commit_sync(path, selected).unwrap();
+    assert_eq!(markers.outgoing, [local.clone()]);
+    assert_eq!(markers.incoming, [incoming.clone()]);
+    let history = scoped_history(path, 0, selected, false).unwrap().commits;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].hash, base);
+    assert!(history.iter().any(|commit| commit.hash == incoming));
+    assert!(history.iter().any(|commit| commit.hash == local));
+    let more = scoped_history(path, 1, selected, false).unwrap().commits;
+    assert_eq!(more[0].hash, history[1].hash);
+    assert_eq!(more[1].hash, base);
+    let different = scoped_history(path, 0, selected, true).unwrap().commits;
+    assert_eq!(different.len(), 2);
+    assert!(different.iter().all(|commit| commit.hash != base));
+    assert_eq!(head(path), incoming);
+    assert_eq!(commit_sync(path, None).unwrap().outgoing, [incoming]);
+    assert_synced(Some("refs/heads/no-upstream"));
+    assert_synced(Some("refs/remotes/origin/main"));
     run(path, ["checkout", "main"], "checkout").unwrap();
-    assert_eq!(outgoing_commits(path, None).unwrap(), [local.clone()]);
+    assert_eq!(commit_sync(path, None).unwrap().outgoing, [local.clone()]);
     run(path, ["tag", "v1"], "tag").unwrap();
-    assert!(outgoing_commits(path, Some("refs/tags/v1"))
-        .unwrap()
-        .is_empty());
+    assert_synced(Some("refs/tags/v1"));
     run(
         path,
         ["update-ref", "refs/remotes/origin/main", &local],
         "push snapshot",
     )
     .unwrap();
-    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    assert_synced(None);
+    let synced = scoped_history(path, 0, selected, false).unwrap();
+    assert_eq!(synced.commits.len(), 2);
     run(path, ["checkout", "--detach", &local], "checkout").unwrap();
-    assert!(outgoing_commits(path, None).unwrap().is_empty());
+    assert_synced(None);
+}
+
+#[test]
+fn commit_sync_includes_fetched_history_and_clears_after_pull() {
+    let repo = fixture();
+    let path = repo.path();
+    let remote = tempdir().unwrap();
+    run(remote.path(), ["init", "--bare", "-b", "main"], "init").unwrap();
+    let url = remote.path().to_str().unwrap();
+    run(path, ["remote", "add", "origin", url], "remote").unwrap();
+    add_commit(path, "base", "one");
+    sync(path, "push").unwrap();
+    let base = head(path);
+    branch_action(path, "other", "create", false).unwrap();
+    add_commit(path, "second", "two");
+    let incoming = head(path);
+    run(path, ["push", url, "HEAD:refs/heads/main"], "publish").unwrap();
+    branch_action(path, "main", "switch", false).unwrap();
+    assert!(commit_sync(path, None).unwrap().incoming.is_empty());
+    sync(path, "fetch").unwrap();
+    let markers = commit_sync(path, None).unwrap();
+    assert_eq!(markers.incoming, [incoming.clone()]);
+    assert!(markers.outgoing.is_empty());
+    let commits = history(path, 0).unwrap().commits;
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].hash, incoming);
+    assert_eq!(commits[1].hash, base);
+    assert_eq!(head(path), base);
+    let search = HistorySearch {
+        query: incoming.clone(),
+        revision: Some("refs/heads/main".into()),
+        skip: 0,
+        divergence: false,
+        filters: None,
+        file: None,
+    };
+    assert_eq!(
+        search_history(path, &search).unwrap().commits[0].hash,
+        incoming
+    );
+    sync(path, "pull").unwrap();
+    assert_eq!(head(path), incoming);
+    assert!(commit_sync(path, None).unwrap().incoming.is_empty());
+    assert_eq!(history(path, 0).unwrap().commits.len(), 2);
+}
+
+#[test]
+fn commit_sync_marks_new_branch_merges_until_first_push() {
+    let repo = fixture();
+    let path = repo.path();
+    let remote = tempdir().unwrap();
+    run(remote.path(), ["init", "--bare", "-b", "main"], "init").unwrap();
+    let url = remote.path().to_str().unwrap();
+    run(path, ["remote", "add", "origin", url], "remote").unwrap();
+    add_commit(path, "base", "one");
+    let base = head(path);
+    run(path, ["branch", "feature/ff"], "branch").unwrap();
+    run(path, ["branch", "feature/merge", &base], "branch").unwrap();
+    add_commit(path, "second", "two");
+    let second = head(path);
+    add_commit(path, "third", "three");
+    let third = head(path);
+    sync(path, "push").unwrap();
+
+    branch_action(path, "feature/ff", "switch", false).unwrap();
+    assert!(commit_sync(path, None).unwrap().outgoing.is_empty());
+    run(path, ["merge", "--ff-only", "main"], "merge").unwrap();
+    let ff = commit_sync(path, None).unwrap();
+    assert_eq!(ff.outgoing, [third.clone(), second.clone()]);
+    assert!(ff.incoming.is_empty());
+
+    branch_action(path, "feature/merge", "switch", false).unwrap();
+    add_commit(path, "own", "own");
+    let own = head(path);
+    run(path, ["merge", "--no-edit", "main"], "merge").unwrap();
+    let merge = head(path);
+    let markers = commit_sync(path, None).unwrap();
+    assert!(markers.incoming.is_empty());
+    assert_eq!(markers.outgoing.len(), 4);
+    for hash in [merge, own, third, second] {
+        assert!(markers.outgoing.contains(&hash));
+    }
+    sync(path, "push").unwrap();
+    let pushed = commit_sync(path, None).unwrap();
+    assert!(pushed.incoming.is_empty() && pushed.outgoing.is_empty());
+    assert_eq!(
+        commit_sync(path, Some("refs/heads/feature/ff"))
+            .unwrap()
+            .outgoing,
+        ff.outgoing
+    );
+}
+
+#[test]
+fn commit_sync_does_not_guess_after_creation_record_expires_or_upstream_disappears() {
+    let repo = fixture();
+    let path = repo.path();
+    add_commit(path, "base", "one");
+    run(path, ["remote", "add", "origin", "."], "remote").unwrap();
+    let upstream = "refs/remotes/origin/topic";
+    run(path, ["update-ref", upstream, "HEAD"], "ref").unwrap();
+    run(
+        path,
+        ["switch", "-c", "topic", "--track", "origin/topic"],
+        "switch",
+    )
+    .unwrap();
+    add_commit(path, "local", "two");
+    assert_eq!(commit_sync(path, None).unwrap().outgoing, [head(path)]);
+    run(path, ["update-ref", "-d", upstream], "remove upstream").unwrap();
+    assert!(commit_sync(path, None).unwrap().outgoing.is_empty());
+    assert_eq!(history(path, 0).unwrap().commits.len(), 2);
+    run(path, ["branch", "--unset-upstream"], "untrack").unwrap();
+    run(
+        path,
+        ["reflog", "expire", "--expire=all", "refs/heads/topic"],
+        "expire",
+    )
+    .unwrap();
+    add_commit(path, "later", "three");
+    add_commit(path, "last", "four");
+    assert!(commit_sync(path, None).unwrap().outgoing.is_empty());
 }
 
 #[test]
@@ -591,6 +702,27 @@ fn checkout_stash_and_discard_handle_untracked_files_and_recheck_the_confirmatio
         );
         assert_eq!(state.stashes.len(), usize::from(retain));
     }
+}
+
+#[test]
+fn hex_reads_are_bounded_and_keep_raw_bytes_and_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut data = vec![0u8; 4096];
+    data.extend([255, 128, 0]);
+    fs::write(root.join("file.bin"), &data).unwrap();
+    let first = read_hex_page(root, "file.bin", 0).unwrap();
+    assert_eq!(
+        (first.size, first.offset, first.bytes.len()),
+        (4099, 0, 4096)
+    );
+    let last = read_hex_page(root, "file.bin", 4096).unwrap();
+    assert_eq!((last.offset, last.bytes), (4096, vec![255, 128, 0]));
+    fs::write(root.join("file.bin"), []).unwrap();
+    let empty = read_hex_page(root, "file.bin", 4096).unwrap();
+    assert_eq!((empty.offset, empty.size, empty.bytes.len()), (0, 0, 0));
+    assert!(read_hex_page(root, "../file.bin", 0).is_err());
+    assert!(read_hex_page(root, ".git/config", 0).is_err());
 }
 
 #[test]
@@ -1703,6 +1835,29 @@ fn porcelain_preserves_spaces_newlines_and_rename_paths() {
     assert!(files[2].untracked);
     assert!(files[3].staged && files[3].unstaged);
     assert!(files[4].conflicted && !files[4].staged);
+}
+
+#[test]
+fn clipboard_paths_require_the_entire_selection_and_keep_native_paths_in_order() {
+    let repo = tempdir().unwrap();
+    let root = fs::canonicalize(repo.path()).unwrap();
+    let folder = root.join("空 目录");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src").join("你好 #1%.txt");
+    fs::write(&file, "text").unwrap();
+    let selected = ["src/你好 #1%.txt".into(), "空 目录".into()];
+    assert_eq!(
+        clipboard_paths(&root, &selected).unwrap(),
+        [display_path(&file), display_path(&folder)]
+    );
+    fs::remove_dir(&folder).unwrap();
+    assert!(clipboard_paths(&root, &selected).is_err());
+    assert!(clipboard_paths(&root, &[]).is_err());
+    for invalid in ["..", "../file", ".git", ".git/config", ""] {
+        assert!(clipboard_paths(&root, &[invalid.into()]).is_err());
+    }
+    assert!(clipboard_paths(&root, &[display_path(&file)]).is_err());
 }
 
 #[test]

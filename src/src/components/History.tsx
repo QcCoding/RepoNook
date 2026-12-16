@@ -3,8 +3,8 @@ import { ListFilter } from 'lucide-react';
 import type { HistoryFilters } from '../types';
 import { HistoryOptions, defaultColumns } from './HistoryOptions';
 import type { CSSProperties, MouseEvent } from 'react';
-import { ArrowUp, GitCommitHorizontal, GitFork, Search } from 'lucide-react';
-import type { Commit, HistoryPage, Repository } from '../types';
+import { ArrowDown, ArrowUp, GitCommitHorizontal, GitFork, Search } from 'lucide-react';
+import type { Commit, CommitSync, HistoryPage, Repository } from '../types';
 import { buildGraph, formatDate, graphColors } from '../lib/display';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 
@@ -17,10 +17,17 @@ interface Props {
   scopeLabel: string; loading: boolean; showGraph: boolean; notice?: string;
   query: string; onSearch: (value: string) => void;
   onNavigate: (commit: Commit, direction: 'parents' | 'children') => void;
-  outgoingHashes: ReadonlySet<string>;
+  directions?: ReadonlyMap<string, keyof CommitSync>;
 }
 
-export function History({ repository, history, selected, onSelect, onLoadMore, loadingMore, selectedHashes, onContext, scopeLabel, loading, query, onSearch, onNavigate, showGraph, notice, outgoingHashes, onOpen, filters, fileScope, onFilters }: Props) {
+function SyncArrow({ direction }: { direction: keyof CommitSync }) {
+  const incoming = direction === 'incoming';
+  const label = incoming ? '待拉取' : '待推送';
+  const Arrow = incoming ? ArrowDown : ArrowUp;
+  return <span className="commit-sync" title={label} aria-label={label}><Arrow size={14} /></span>;
+}
+
+export function History({ repository, history, selected, onSelect, onLoadMore, loadingMore, selectedHashes, onContext, scopeLabel, loading, query, onSearch, onNavigate, showGraph, notice, directions, onOpen, filters, fileScope, onFilters }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const root = useRef<HTMLElement>(null);
   const anchor = useRef<string | null>(null);
@@ -63,6 +70,7 @@ export function History({ repository, history, selected, onSelect, onLoadMore, l
         {virtual && <div style={{ height: start * 34 }}/>}
         {all.slice(start, end).map((commit, visibleIndex) => {
           const index = start + visibleIndex;
+          const direction = directions?.get(commit.hash);
           return <button onDoubleClick={() => onOpen(commit, [commit.hash])} onKeyDown={e => {
             if (e.key === 'Enter') { e.preventDefault(); onOpen(commit, [commit.hash]); }
             if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -80,7 +88,7 @@ export function History({ repository, history, selected, onSelect, onLoadMore, l
           {showGraph && <span className="commit-graph-cell"><svg className="commit-graph" width={graphWidth - 20} height="34" aria-hidden="true">
             {graph[index]?.segments.map((segment, index) => <path key={index} d={segment.half === 'top' ? `M ${14 + segment.from * 16} 0 L ${14 + segment.to * 16} 17` : `M ${14 + segment.from * 16} 17 C ${14 + segment.from * 16} 26 ${14 + segment.to * 16} 26 ${14 + segment.to * 16} 34`} fill="none" stroke={graphColors[segment.color % graphColors.length]} strokeWidth="1.6" />)}
             <circle cx={14 + (graph[index]?.lane ?? 0) * 16} cy="17" r="4" fill="var(--editor-bg)" stroke={graphColors[(graph[index]?.lane ?? 0) % graphColors.length]} strokeWidth="2" />
-          </svg>{outgoingHashes.has(commit.hash) && <span className="commit-outgoing" title="待推送" aria-label="待推送"><ArrowUp size={14} /></span>}</span>}
+          </svg>{direction && <SyncArrow direction={direction} />}</span>}
           <span className="commit-subject">{commit.refs.length > 0 && <span aria-hidden="true" className="ref-badge" title={commit.refs.join(', ')}>{commit.refs[0].replace(/^HEAD -> /, '')}{commit.refs.length > 1 ? ' +' + (commit.refs.length - 1) : ''}</span>}<span className="ellipsis">{commit.subject}</span></span>
           <span className="muted ellipsis">{commit.author}</span><span className="muted commit-date">{formatDate(commit.date)}</span><span className="hash">{commit.hash.slice(0, 7)}</span>
         </button>; })}

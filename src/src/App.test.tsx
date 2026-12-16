@@ -1,3 +1,4 @@
+import { changeText, editorView, selectText } from './lib/editor-test-utils';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -16,7 +17,9 @@ const mocks = vi.hoisted(() => ({
   operation: vi.fn(), compare: vi.fn(), compareFile: vi.fn(), stashDiff: vi.fn(), related: vi.fn(), currentBranchContainsCommit: vi.fn(), previewBranchDeletion: vi.fn(),
   previewDiscard: vi.fn(), discard: vi.fn(), applyDiffHunk: vi.fn(),
   lineAnnotations: vi.fn(), lineHistory: vi.fn(),
-  directory: vi.fn(), directoryChildren: vi.fn(), searchDirectory: vi.fn(), outgoingCommits: vi.fn(), changedFiles: vi.fn(), readFile: vi.fn(), saveFile: vi.fn(), fileHistory: vi.fn(), blame: vi.fn(), previewIgnore: vi.fn(), ignore: vi.fn(),
+  checkCopyFiles: vi.fn(), copyFiles: vi.fn(),
+  fileApplications: vi.fn(), extensionApplications: vi.fn(), openWithApplication: vi.fn(), chooseExecutable: vi.fn(), readHexPage: vi.fn(), filePreview: vi.fn(),
+  directory: vi.fn(), directoryChildren: vi.fn(), searchDirectory: vi.fn(), commitSync: vi.fn(), changedFiles: vi.fn(), readFile: vi.fn(), saveFile: vi.fn(), fileHistory: vi.fn(), blame: vi.fn(), previewIgnore: vi.fn(), ignore: vi.fn(),
   remoteBranches: vi.fn(), fetchRemoteBranch: vi.fn(), checkoutBranch: vi.fn(), createTrackingBranch: vi.fn(),
   startTerminal: vi.fn(), writeTerminal: vi.fn(), resizeTerminal: vi.fn(), closeTerminal: vi.fn(), terminalPaths: vi.fn(), terminalCompletions: vi.fn(),
   saveRemote: vi.fn(), removeRemote: vi.fn(), credential: vi.fn(), saveCredential: vi.fn(), removeCredential: vi.fn(),
@@ -71,9 +74,9 @@ it('opens a directory line history entry in the commit inspector and locates its
   render(<App />); await open(user);
   await user.click(screen.getByRole('tab', { name: '目录' }));
   await user.click(await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText('notes.txt'));
-  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
-  fireEvent.change(editor, { target: { value: 'draft\ntarget\nthree' } });
-  editor.setSelectionRange(8, 8); fireEvent.select(editor);
+  const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
+  changeText(editor, 'draft\ntarget\nthree');
+  selectText(editor, 8);
   await waitFor(() => expect(screen.getByRole('button', { name: '第 2 行提交历史' }).getAttribute('title')).toContain('修改目标行'));
   await user.click(screen.getByRole('button', { name: '第 2 行提交历史' }));
   await user.click(await screen.findByRole('button', { name: '查看此次变更' }));
@@ -83,7 +86,7 @@ it('opens a directory line history entry in the commit inspector and locates its
   expect(screen.queryByRole('dialog')).toBeNull();
   const fileTab = screen.getAllByRole('tab').find(tab => tab.textContent?.includes('notes.txt') && !tab.textContent.includes('old-notes'))!;
   await user.click(fileTab);
-  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' }).value).toBe('draft\ntarget\nthree');
+  expect(editorView(editor).state.doc.toString()).toBe('draft\ntarget\nthree');
 });
 
 function directoryEntry(name: string, patch: Partial<DirectoryEntry> = {}): DirectoryEntry {
@@ -117,14 +120,19 @@ beforeEach(() => {
     return repository.history;
   });
   mocks.directory.mockResolvedValue([]);
+  mocks.checkCopyFiles.mockResolvedValue(undefined);
+  mocks.copyFiles.mockResolvedValue(undefined);
   mocks.searchDirectory.mockResolvedValue({ entries: [], incomplete: false });
-  mocks.outgoingCommits.mockResolvedValue([]);
+  mocks.commitSync.mockResolvedValue({ incoming: [], outgoing: [] });
   mocks.directoryChildren.mockImplementation(async (path: string, directory: string) => {
     const entries: DirectoryEntry[] = await mocks.directory(path);
     return entries.filter(entry => entry.path.substring(0, entry.path.lastIndexOf('/')) === directory);
   });
   mocks.changedFiles.mockResolvedValue(snapshot().files);
   mocks.readFile.mockResolvedValue({ path: 'notes.txt', content: 'file content\n', binary: false, truncated: false });
+  mocks.fileApplications.mockResolvedValue([]);
+  mocks.extensionApplications.mockResolvedValue([]);
+  mocks.openWithApplication.mockResolvedValue(undefined);
   mocks.fileHistory.mockResolvedValue(snapshot().history);
   mocks.lineAnnotations.mockResolvedValue([]);
   mocks.lineHistory.mockResolvedValue({ entries: [], hasMore: false, incomplete: false });
@@ -147,6 +155,272 @@ beforeEach(() => {
 
 describe('file trees and directory review', () => {
 
+  it('sets multiple file defaults without opening a repository, then applies them to matching files', async () => {
+    const user = userEvent.setup();
+    const app = { id: 'reader', name: '文档阅读器', icon: null };
+    mocks.extensionApplications.mockImplementation(async ext => ext === '.txt' ? [app] : []);
+    mocks.chooseExecutable.mockResolvedValue('D:\\Tools\\Open Image.exe');
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: '文件' }));
+    await user.click(screen.getByRole('button', { name: '默认打开方式' }));
+    const dialog = within(screen.getByRole('dialog', { name: '默认打开方式' }));
+    expect(mocks.extensionApplications).toHaveBeenCalledTimes(1);
+    expect(mocks.extensionApplications).toHaveBeenCalledWith('.txt');
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '编辑器' }).checked).toBe(true);
+    await user.click(await dialog.findByRole('radio', { name: '文档阅读器' }));
+    const filter = (value: string) => fireEvent.change(dialog.getByRole('textbox', { name: '搜索文件格式' }), { target: { value } });
+    filter('.MD');
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '预览' }).checked).toBe(true);
+    await user.click(dialog.getByRole('radio', { name: '编辑器' }));
+    filter('PNG');
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '预览' }).checked).toBe(true);
+    await user.click(dialog.getByRole('button', { name: '自定义打开应用…' }));
+    filter('bin');
+    await user.click(dialog.getByRole('radio', { name: 'HEX' }));
+    expect(mocks.repository).not.toHaveBeenCalled();
+    expect(mocks.fileApplications).not.toHaveBeenCalled();
+    expect(mocks.openWithApplication).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole('button', { name: '确定保存' }));
+    const system = { kind: 'system', id: app.id, name: app.name };
+    expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual({
+      '.txt': system, '.md': 'editor', '.png': { kind: 'custom', path: 'D:\\Tools\\Open Image.exe' }, '.bin': 'hex',
+    });
+    await open(user);
+    fireEvent.contextMenu(within(screen.getByRole('tree', { name: '更改目录树' })).getByText('notes.txt'));
+    await user.click(screen.getByRole('menuitem', { name: '打开' }));
+    expect(mocks.openWithApplication).toHaveBeenCalledWith(path, 'notes.txt', system);
+  });
+
+  it('adds suffixes without a repository, keeps an explicit editor choice and uses the saved application after restart', async () => {
+    const user = userEvent.setup();
+    const app = { id: 'drawing.viewer', name: '图纸查看器', icon: null };
+    const program = 'D:\\Tools\\Reader.exe';
+    mocks.extensionApplications.mockImplementation(async ext => ext === '.sketch' ? [app] : []);
+    mocks.chooseExecutable.mockResolvedValue(program);
+    const first = render(<App />);
+    await user.click(screen.getByRole('button', { name: '文件' }));
+    await user.click(screen.getByRole('button', { name: '默认打开方式' }));
+    const dialog = within(screen.getByRole('dialog', { name: '默认打开方式' }));
+    const input = dialog.getByRole('textbox', { name: '文件后缀' });
+    const add = async (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      await user.click(dialog.getByRole('button', { name: '添加后缀' }));
+    };
+    fireEvent.change(dialog.getByRole('textbox', { name: '搜索文件格式' }), { target: { value: 'no-matches' } });
+    await add(' .SkEtCh ');
+    expect(dialog.getByRole('button', { name: '.sketch 自定义' }).getAttribute('aria-pressed')).toBe('true');
+    expect(mocks.extensionApplications).toHaveBeenLastCalledWith('.sketch');
+    expect(dialog.getByRole<HTMLInputElement>('radio', { name: '预览' }).disabled).toBe(true);
+    await user.click(await dialog.findByRole('radio', { name: app.name }));
+    await add('sample');
+    await user.click(dialog.getByRole('radio', { name: 'HEX' }));
+    await user.click(dialog.getByRole('radio', { name: '编辑器' }));
+    await add('rawdata');
+    await user.click(dialog.getByRole('radio', { name: 'HEX' }));
+    await add('tracefile');
+    await user.click(dialog.getByRole('button', { name: '自定义打开应用…' }));
+    await user.type(input, 'SKETCH{Enter}');
+    expect(dialog.getAllByRole('button', { name: '.sketch 自定义' })).toHaveLength(1);
+    expect((await dialog.findByRole<HTMLInputElement>('radio', { name: app.name })).checked).toBe(true);
+    await user.click(dialog.getByRole('button', { name: '确定保存' }));
+    const method = { kind: 'system', id: app.id, name: app.name };
+    expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual({
+      '.sketch': method, '.sample': 'editor', '.rawdata': 'hex', '.tracefile': { kind: 'custom', path: program },
+    });
+    expect(mocks.openWithApplication).not.toHaveBeenCalled();
+    first.unmount();
+    mocks.directory.mockResolvedValue([directoryEntry('drawing.SKETCH')]);
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    await user.click(await screen.findByText('drawing.SKETCH'));
+    expect(mocks.openWithApplication).toHaveBeenCalledWith(path, 'drawing.SKETCH', method);
+  });
+
+  it('validates suffixes, locates built-ins and only applies additions and removals on save', async () => {
+    const user = userEvent.setup();
+    const saved = { '.nook': 'hex', '.markdown': 'editor' };
+    localStorage.setItem('reponook.preferences.v1', JSON.stringify({ openDefaults: saved }));
+    render(<App />);
+    for (const action of ['取消', '确定保存']) {
+      await user.click(screen.getByRole('button', { name: '文件' }));
+      await user.click(screen.getByRole('button', { name: '默认打开方式' }));
+      const dialog = within(screen.getByRole('dialog', { name: '默认打开方式' }));
+      const input = dialog.getByRole('textbox', { name: '文件后缀' });
+      const enter = (value: string) => fireEvent.change(input, { target: { value } });
+      enter('folder/invalid.txt');
+      expect(dialog.getByRole('alert').textContent).toContain('单个后缀');
+      expect(dialog.getByRole<HTMLButtonElement>('button', { name: '添加后缀' }).disabled).toBe(true);
+      enter('MARKDOWN');
+      await user.click(dialog.getByRole('button', { name: '定位后缀' }));
+      expect(dialog.queryByRole('alert')).toBeNull();
+      expect(dialog.queryByRole('button', { name: '移除后缀' })).toBeNull();
+      expect(dialog.getByRole<HTMLInputElement>('radio', { name: '编辑器' }).checked).toBe(true);
+      await user.click(dialog.getByRole('button', { name: '恢复默认' }));
+      expect(dialog.getByRole<HTMLInputElement>('radio', { name: '预览' }).checked).toBe(true);
+      await user.click(dialog.getByRole('button', { name: '.nook 自定义' }));
+      await user.click(dialog.getByRole('button', { name: '移除后缀' }));
+      expect(dialog.queryByRole('button', { name: '.nook 自定义' })).toBeNull();
+      enter('.NEW');
+      await user.click(dialog.getByRole('button', { name: '添加后缀' }));
+      await user.click(dialog.getByRole('button', { name: action }));
+      expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual(action === '取消' ? saved : { '.new': 'editor' });
+    }
+  });
+
+  it('resets the method of a custom extension without removing the format, and supports cancellation', async () => {
+    const user = userEvent.setup();
+    const saved = { '.nook': 'hex', '.pdf': 'editor' };
+    localStorage.setItem('reponook.preferences.v1', JSON.stringify({ openDefaults: saved }));
+    mocks.extensionApplications.mockRejectedValue(new Error('系统应用查询失败'));
+    render(<App />);
+    for (const action of ['取消', '确定保存']) {
+      await user.click(screen.getByRole('button', { name: '文件' }));
+      await user.click(screen.getByRole('button', { name: '默认打开方式' }));
+      const dialog = within(screen.getByRole('dialog', { name: '默认打开方式' }));
+      const input = dialog.getByRole('textbox', { name: '搜索文件格式' });
+      fireEvent.change(input, { target: { value: 'no-such-format' } });
+      expect(dialog.queryByRole('radio')).toBeNull();
+      fireEvent.change(input, { target: { value: '.NOOK' } });
+      expect(await dialog.findByText('系统应用查询失败')).toBeTruthy();
+      expect(dialog.getByRole<HTMLInputElement>('radio', { name: 'HEX' }).checked).toBe(true);
+      await user.click(dialog.getByRole('button', { name: '恢复默认' }));
+      expect(dialog.getByRole<HTMLInputElement>('radio', { name: '编辑器' }).checked).toBe(true);
+      expect(dialog.queryByRole('button', { name: '恢复默认' })).toBeNull();
+      expect(dialog.getByRole('button', { name: '移除后缀' })).toBeTruthy();
+      await user.click(dialog.getByRole('button', { name: action }));
+      expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual(action === '取消' ? saved : { '.nook': 'editor', '.pdf': 'editor' });
+    }
+  });
+
+  it('uses one application list, persists the choice across restarts and applies it to quick open and changes', async () => {
+    const user = userEvent.setup();
+    const application = { id: 'sample.viewer', name: 'Sample Viewer', icon: 'data:image/png;base64,AA==' };
+    const method = { kind: 'system', id: application.id, name: application.name };
+    mocks.fileApplications.mockResolvedValue([application]);
+    mocks.directory.mockResolvedValue([directoryEntry('README.TXT'), directoryEntry('other.ts')]);
+    const first = render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    fireEvent.contextMenu(await screen.findByText('README.TXT'));
+    await user.click(screen.getByRole('menuitem', { name: '打开方式' }));
+    const options = within(screen.getByRole('radiogroup', { name: '选择打开方式' }));
+    const app = await options.findByRole('radio', { name: 'Sample Viewer' });
+    expect(options.getAllByRole('radio').map(input => input.getAttribute('aria-label'))).toEqual(['编辑器', '预览', 'HEX', 'Sample Viewer']);
+    expect(options.getByRole<HTMLInputElement>('radio', { name: '编辑器' }).checked).toBe(true);
+    expect(options.getByRole<HTMLInputElement>('radio', { name: '预览' }).disabled).toBe(true);
+    expect(mocks.fileApplications).toHaveBeenCalledWith(path, 'README.TXT');
+    await user.click(app);
+    await user.click(screen.getByRole('button', { name: '设为默认并打开' }));
+    expect(mocks.openWithApplication).toHaveBeenLastCalledWith(path, 'README.TXT', method);
+    expect(localStorage.getItem('reponook.preferences.v1')).not.toContain(application.icon);
+    await user.click(screen.getByText('other.ts'));
+    await waitFor(() => expect(mocks.readFile).toHaveBeenCalledWith(path, 'other.ts'));
+    first.unmount();
+
+    render(<App />);
+    const changed = await screen.findByRole('tree', { name: '更改目录树' });
+    fireEvent.contextMenu(within(changed).getByText('notes.txt'));
+    await user.click(screen.getByRole('menuitem', { name: '打开' }));
+    expect(mocks.openWithApplication).toHaveBeenLastCalledWith(path, 'notes.txt', method);
+    mocks.searchDirectory.mockResolvedValue({ entries: [directoryEntry('quick.Txt')], incomplete: false });
+    await user.keyboard('{Control>}p{/Control}');
+    await user.click(await screen.findByText('quick.Txt'));
+    expect(mocks.openWithApplication).toHaveBeenLastCalledWith(path, 'quick.Txt', method);
+    expect(mocks.openWithApplication).toHaveBeenCalledTimes(3);
+  });
+
+  it('opens HEX once without replacing a custom default, handles a missing app and restores the original mode', async () => {
+    const user = userEvent.setup();
+    const custom = { kind: 'custom', path: 'C:\\Tools\\My Viewer.exe' };
+    mocks.chooseExecutable.mockResolvedValueOnce(null).mockResolvedValueOnce(custom.path);
+    mocks.readHexPage.mockResolvedValueOnce({ size: 4097, offset: 0, bytes: [0, 255, 65, ...new Array(4093).fill(32)] })
+      .mockResolvedValueOnce({ size: 4097, offset: 4096, bytes: [171] });
+    render(<App />); await open(user);
+    const row = within(screen.getByRole('tree', { name: '更改目录树' })).getByText('notes.txt');
+    fireEvent.contextMenu(row);
+    await user.click(screen.getByRole('menuitem', { name: '打开方式' }));
+    const choose = screen.getByRole('button', { name: '自定义打开应用…' });
+    await user.click(choose);
+    expect(mocks.openWithApplication).not.toHaveBeenCalled();
+    await user.click(choose);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'My Viewer.exe' }).checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: '设为默认并打开' }));
+    expect(mocks.openWithApplication).toHaveBeenCalledWith(path, 'notes.txt', custom);
+    fireEvent.contextMenu(row);
+    await user.click(screen.getByRole('menuitem', { name: '打开方式' }));
+    await user.click(screen.getByRole('radio', { name: 'HEX' }));
+    await user.click(screen.getByRole('button', { name: '仅本次' }));
+    const hex = await screen.findByLabelText('十六进制内容');
+    expect(hex.textContent).toContain('00 FF 41');
+    expect(hex.textContent).toContain('..A');
+    await user.click(screen.getByRole('button', { name: '下一页' }));
+    expect(await screen.findByText('00001000')).toBeTruthy();
+    expect(mocks.readHexPage).toHaveBeenLastCalledWith(path, 'notes.txt', 4096);
+    expect(mocks.readFile).not.toHaveBeenCalled();
+    mocks.openWithApplication.mockRejectedValueOnce(new Error('应用已卸载'));
+    fireEvent.contextMenu(row);
+    await user.click(screen.getByRole('menuitem', { name: '打开' }));
+    expect(mocks.openWithApplication).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '恢复默认' }));
+    await user.click(screen.getByRole('button', { name: '仅本次' }));
+    await screen.findByRole('textbox', { name: '编辑文件内容' });
+    expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual({});
+  });
+
+  it('restores image preview after a HEX override and refuses to save a failed external launch', async () => {
+    const user = userEvent.setup();
+    const NativeURL = URL;
+    vi.stubGlobal('URL', class extends NativeURL { static createObjectURL = () => 'blob:test'; static revokeObjectURL = vi.fn(); });
+    mocks.filePreview.mockResolvedValue(new Uint8Array([1, 2]).buffer);
+    mocks.directory.mockResolvedValue([directoryEntry('logo.PNG')]);
+    mocks.fileApplications.mockResolvedValue([{ id: 'system.viewer', name: 'Viewer', icon: null }]);
+    mocks.openWithApplication.mockRejectedValueOnce(new Error('无法用所选应用打开文件'));
+    mocks.readHexPage.mockResolvedValue({ size: 2, offset: 0, bytes: [1, 2] });
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const row = await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText('logo.PNG');
+    await user.click(row);
+    await screen.findByRole('img', { name: 'logo.PNG' });
+    await user.click(screen.getByRole('button', { name: '打开方式' }));
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: '预览' }).checked).toBe(true);
+    await user.click(screen.getByRole('radio', { name: 'HEX' }));
+    await user.click(screen.getByRole('button', { name: '设为默认并打开' }));
+    await screen.findByLabelText('十六进制内容');
+    await user.click(screen.getByRole('button', { name: '打开方式' }));
+    await user.click(await screen.findByRole('radio', { name: 'Viewer' }));
+    await user.click(screen.getByRole('button', { name: '设为默认并打开' }));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', '无法用所选应用打开文件');
+    expect(JSON.parse(localStorage.getItem('reponook.preferences.v1')!).openDefaults).toEqual({ '.png': 'hex' });
+    await user.click(screen.getByRole('button', { name: '恢复默认' }));
+    await user.keyboard('{Escape}');
+    await user.click(row);
+    expect(await screen.findByRole('img', { name: 'logo.PNG' })).toBeTruthy();
+    expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps a Markdown draft when choosing preview and applies that default to other Markdown files', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem('reponook.preferences.v1', JSON.stringify({ openDefaults: { '.md': 'editor' } }));
+    mocks.directory.mockResolvedValue([directoryEntry('one.md'), directoryEntry('two.MD')]);
+    mocks.readFile.mockResolvedValue({ content: '# On disk', binary: false, truncated: false });
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    await user.click(await tree.findByText('one.md'));
+    const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
+    changeText(editor, '# Unsaved');
+    await user.click(screen.getByRole('button', { name: '打开方式' }));
+    await user.click(screen.getByRole('radio', { name: '预览' }));
+    await user.click(screen.getByRole('button', { name: '设为默认并打开' }));
+    expect(await screen.findByRole('heading', { name: 'Unsaved' })).toBeTruthy();
+    await user.click(tree.getByText('two.MD'));
+    expect(await screen.findByRole('heading', { name: 'On disk' })).toBeTruthy();
+    await user.click(screen.getByRole('tab', { name: /one.md/ }));
+    await user.click(screen.getByRole('button', { name: '源码' }));
+    expect(editorView(editor).state.doc.toString()).toBe('# Unsaved');
+    expect(mocks.saveFile).not.toHaveBeenCalled();
+  });
+
   it('opens working and staged files through the document viewer and preserves draft protection', async () => {
     const user = userEvent.setup(); const data = snapshot(true);
     data.files[0].unstaged = true; data.files[0].worktreeStatus = 'M';
@@ -163,17 +437,17 @@ describe('file trees and directory review', () => {
     }
     expect(mocks.diff).not.toHaveBeenCalled();
     const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
-    fireEvent.change(editor, { target: { value: 'draft' } });
+    changeText(editor, 'draft');
     fireEvent.contextMenu(within(screen.getByRole('tree', { name: '更改目录树' })).getByText('other.txt'));
     await user.click(screen.getByRole('menuitem', { name: '打开' }));
     await waitFor(() => expect(mocks.readFile).toHaveBeenCalledWith(path, 'other.txt'));
     await user.click(screen.getByRole('tab', { name: /notes.txt/ }));
     expect(screen.getByRole('textbox', { name: '编辑文件内容' })).toBe(editor);
-    expect((editor as HTMLTextAreaElement).value).toBe('draft');
+    expect(editorView(editor).state.doc.toString()).toBe('draft');
     await user.click(screen.getAllByRole('button', { name: '关闭文件内容或批注标签' })[0]);
     expect(await screen.findByRole('button', { name: '确定放弃' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '取消' }));
-    expect((editor as HTMLTextAreaElement).value).toBe('draft');
+    expect(editorView(editor).state.doc.toString()).toBe('draft');
   });
 
   it('uses the repository picker and opens a file by fuzzy path with Ctrl+P', async () => {
@@ -197,26 +471,80 @@ describe('file trees and directory review', () => {
     expect(mocks.chooseDirectory).toHaveBeenCalledTimes(1);
   });
 
-  it('marks only outgoing commits and refreshes the markers after upstream moves', async () => {
+  it('shows both sync directions in the graph and clears them after synchronization', async () => {
     const user = userEvent.setup(); const data = snapshot();
     const local = data.history.commits[0];
-    data.history.commits.push({ ...local, hash: 'bbbbbbbbbbbbbbb', subject: 'already pushed' });
+    const incoming = { ...local, hash: 'ccccccccccccccc', subject: 'remote change', refs: [] };
+    data.history.commits.push(incoming, { ...local, hash: 'bbbbbbbbbbbbbbb', subject: 'already pushed' });
     data.upstream = 'origin/reponook-test';
     data.branches[0].upstream = data.upstream;
     data.branches.push({ name: data.upstream, remote: true, current: false, upstream: '', hash: 'remote-before' });
     mocks.repository.mockResolvedValue(data);
-    mocks.outgoingCommits.mockResolvedValue([local.hash]);
+    mocks.commitSync.mockResolvedValue({ outgoing: [local.hash], incoming: [incoming.hash] });
     render(<App />); await open(user);
-    const marker = await screen.findByLabelText('待推送');
-    expect(marker.closest('[data-hash]')?.getAttribute('data-hash')).toBe(local.hash);
-    expect(marker.closest('.commit-graph-cell')).toBeTruthy();
-    expect(screen.getAllByLabelText('待推送')).toHaveLength(1);
-    expect(mocks.outgoingCommits).toHaveBeenCalledWith(path, 'refs/heads/reponook-test');
-    mocks.outgoingCommits.mockResolvedValue([]);
+    const up = await screen.findByLabelText('待推送');
+    const down = screen.getByLabelText('待拉取');
+    expect(up.closest('[data-hash]')?.getAttribute('data-hash')).toBe(local.hash);
+    expect(down.closest('[data-hash]')?.getAttribute('data-hash')).toBe(incoming.hash);
+    expect(up.closest('.commit-graph-cell')?.querySelector('.lucide-arrow-up')).toBeTruthy();
+    expect(down.closest('.commit-graph-cell')?.querySelector('.lucide-arrow-down')).toBeTruthy();
+    expect(document.querySelectorAll('.commit-sync')).toHaveLength(2);
+    expect(mocks.commitSync).toHaveBeenCalledWith(path, 'refs/heads/reponook-test');
+    mocks.commitSync.mockResolvedValue({ incoming: [], outgoing: [] });
     mocks.repository.mockResolvedValue({ ...data, branches: data.branches.map(branch => branch.remote ? { ...branch, hash: 'remote-after' } : branch) });
     await refocusWindow();
-    await waitFor(() => expect(mocks.outgoingCommits).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.commitSync).toHaveBeenCalledTimes(2));
     expect(screen.queryByLabelText('待推送')).toBeNull();
+    expect(screen.queryByLabelText('待拉取')).toBeNull();
+  });
+
+  it('updates previously loaded pages when only the selected branch upstream moves', async () => {
+    const user = userEvent.setup(); const data = snapshot();
+    const local = data.history.commits[0];
+    const base = { ...local, hash: 'base', subject: 'shared ancestor' };
+    const incoming = { ...local, hash: 'new-tip', subject: 'new remote change' };
+    data.branches.push(
+      { name: 'topic', current: false, remote: false, upstream: 'origin/topic', upstreamRef: 'refs/remotes/origin/topic', hash: 'local' },
+      { name: 'origin/topic', current: false, remote: true, upstream: '', hash: 'base' },
+    );
+    mocks.repository.mockResolvedValue(data);
+    let commits = [local, base];
+    mocks.history.mockImplementation(async (_path, skip) => ({ commits: commits.slice(skip, skip + 1), hasMore: skip + 1 < commits.length }));
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('button', { name: '本地分支 topic' }));
+    await user.click(await screen.findByRole('button', { name: '加载更多提交' }));
+    await user.click(await screen.findByText(base.subject));
+    commits = [local, incoming, base];
+    mocks.repository.mockResolvedValue({ ...data, branches: data.branches.map(b => b.remote ? { ...b, hash: incoming.hash } : b) });
+    mocks.commitSync.mockResolvedValue({ incoming: [incoming.hash], outgoing: [local.hash] });
+    await refocusWindow();
+    const down = await screen.findByLabelText('待拉取');
+    expect(down.closest('[data-hash]')?.getAttribute('data-hash')).toBe(incoming.hash);
+    expect(mocks.commitSync).toHaveBeenLastCalledWith(path, 'refs/heads/topic');
+    expect(screen.getByText(base.subject).closest('button')?.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getAllByText(local.subject)).toHaveLength(1);
+  });
+
+  it('requests arrows on an unpublished branch and ignores a late result from the previous branch', async () => {
+    const user = userEvent.setup(); const data = snapshot();
+    const base = data.history.commits[0];
+    const merged = { ...base, hash: 'merged', subject: 'from another branch' };
+    const merge = { ...base, hash: 'merge', subject: 'merge another branch' };
+    data.branches.push({ name: 'feature', current: false, remote: false, upstream: '', hash: merge.hash });
+    mocks.repository.mockResolvedValue(data);
+    mocks.history.mockImplementation(async (_path, _skip, revision) => revision === 'refs/heads/feature'
+      ? { commits: [merge, merged, base], hasMore: false } : data.history);
+    let finish!: (result: { incoming: string[]; outgoing: string[] }) => void;
+    mocks.commitSync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ outgoing: [merge.hash, merged.hash], incoming: [] });
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('button', { name: '本地分支 feature' }));
+    await screen.findByText(merge.subject);
+    expect(mocks.commitSync).toHaveBeenLastCalledWith(path, 'refs/heads/feature');
+    await act(async () => finish({ incoming: [base.hash], outgoing: [] }));
+    expect(screen.queryByLabelText('待拉取')).toBeNull();
+    expect(screen.getAllByLabelText('待推送').map(el => el.closest('[data-hash]')?.getAttribute('data-hash')))
+      .toEqual([merge.hash, merged.hash]);
   });
 
   it('searches the inspected commit, highlights the opened result and clears search when changing commits', async () => {
@@ -401,10 +729,7 @@ describe('file trees and directory review', () => {
     render(<App />); await open(user); await user.click(screen.getByRole('tab', { name: '目录' }));
     const tree = await screen.findByRole('tree', { name: '仓库目录树' });
     await within(tree).findByText('clean.txt');
-    expect(within(tree).queryByText('ignored.txt')).toBeNull();
-    await user.click(screen.getByRole('button', { name: '目录搜索设置' }));
-    await user.click(screen.getByRole('checkbox', { name: '包含忽略' }));
-    await user.keyboard('{Escape}');
+    expect(within(tree).getByText('ignored.txt').nextElementSibling?.textContent).toBe('已忽略');
     for (const entry of entries) {
       fireEvent.contextMenu(within(tree).getByText(entry.name));
       expect((screen.getByRole('menuitem', { name: '与未修改版本比较' }) as HTMLButtonElement).disabled).toBe(!entry.canCompare);
@@ -467,21 +792,69 @@ describe('file trees and directory review', () => {
     expect((await screen.findByText('const')).classList.contains('hljs-keyword')).toBe(true);
     const editor = screen.getByRole('textbox', { name: '编辑文件内容' });
     expect(screen.queryByRole('button', { name: /^(编辑|预览)$/ })).toBeNull();
-    fireEvent.change(editor, { target: { value: 'const answer = 2;\n' } });
+    changeText(editor, 'const answer = 2;\n');
     await user.keyboard('{Control>}s{/Control}');
     await waitFor(() => expect(mocks.saveFile).toHaveBeenCalledWith(path, 'main.ts', 'const answer = 1;\r\n', 'const answer = 2;\r\n'));
     expect(screen.getByRole('textbox', { name: '编辑文件内容' })).toBe(editor);
-    expect((editor as HTMLTextAreaElement).value).toBe('const answer = 2;\n');
+    expect(editorView(editor).state.doc.toString()).toBe('const answer = 2;\n');
   });
 
-  it('renders Markdown via the preview toggle without executing raw HTML', async () => {
+  it('restores a saved file selection, scroll and undo stack after switching files and isolates Ctrl+Enter', async () => {
     const user = userEvent.setup();
-    mocks.directory.mockResolvedValue([directoryEntry('README.md')]);
-    mocks.readFile.mockResolvedValue({ path: 'README.md', content: '# Project title\n\n<script>hidden marker</script>', binary: false, truncated: false });
-    render(<App />); await open(user); await user.click(screen.getByRole('tab', { name: '目录' }));
-    await user.click(await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText('README.md'));
+    // CodeMirror applies its pending scroll snapshot once the viewport has height.
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('cm-scroller') ? 30 : 0;
+    });
+    const files: Record<string, string> = { 'notes.txt': 'first\r\nsecond\r\nlast', 'other.txt': 'other' };
+    mocks.directory.mockResolvedValue(Object.keys(files).map(file => directoryEntry(file)));
+    mocks.readFile.mockImplementation(async (_repo, file) => ({ path: file, content: files[file], binary: false, truncated: false }));
+    mocks.saveFile.mockImplementation(async (_repo, file, _expected, content) => {
+      files[file] = content;
+      return { message: '已保存', stdout: '', stderr: '' };
+    });
+    render(<App />); await open(user);
+    await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'pending commit');
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    await user.click(await tree.findByText('notes.txt'));
     const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
-    fireEvent.change(editor, { target: { value: '# Draft title\n\n<script>hidden marker</script>' } });
+    selectText(editor, 8);
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(mocks.commit).not.toHaveBeenCalled();
+    expect(editorView(editor).state.doc.toString()).toBe('first\nsecond\n\nlast');
+    fireEvent.keyDown(editor, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(mocks.saveFile).toHaveBeenCalledWith(path, 'notes.txt', 'first\r\nsecond\r\nlast', 'first\r\nsecond\r\n\r\nlast'));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('tab', { name: 'notes.txt' }).disabled).toBe(false));
+    selectText(editor, 10, 7);
+    editorView(editor).scrollDOM.scrollTop = 12;
+    await user.click(tree.getByText('other.txt'));
+    await screen.findByText('other', { selector: '.cm-line' });
+    expect(editor.isConnected).toBe(false);
+    await user.click(screen.getByRole('tab', { name: 'notes.txt' }));
+    const restored = await screen.findByRole('textbox', { name: '编辑文件内容' });
+    const view = editorView(restored);
+    expect(view.state.selection.main).toMatchObject({ anchor: 10, head: 7 });
+    await waitFor(() => expect(view.scrollDOM.scrollTop).toBe(12));
+    fireEvent.keyDown(restored, { key: 'z', ctrlKey: true });
+    expect(view.state.doc.toString()).toBe('first\nsecond\nlast');
+    expect(screen.getByRole('tab', { name: 'notes.txt •' })).toBeTruthy();
+    fireEvent.keyDown(restored, { key: 'y', ctrlKey: true });
+    expect(view.state.doc.toString()).toBe('first\nsecond\n\nlast');
+    expect(screen.getByRole('tab', { name: 'notes.txt' })).toBeTruthy();
+    expect(mocks.saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['README.md', 'README.MarkDown'])('previews %s by default and toggles source without executing raw HTML', async file => {
+    const user = userEvent.setup();
+    mocks.directory.mockResolvedValue([directoryEntry(file)]);
+    mocks.readFile.mockResolvedValue({ path: file, content: '# Project title\n\n<script>hidden marker</script>', binary: false, truncated: false });
+    render(<App />); await open(user); await user.click(screen.getByRole('tab', { name: '目录' }));
+    await user.click(await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText(file));
+    expect(await screen.findByRole('heading', { name: 'Project title' }, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '编辑文件内容' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '源码' }));
+    const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
+    changeText(editor, '# Draft title\n\n<script>hidden marker</script>');
     await user.click(await screen.findByRole('button', { name: '预览' }));
     expect(await screen.findByRole('heading', { name: 'Draft title' })).toBeTruthy();
     expect(screen.queryByText('hidden marker', { ignore: '[hidden] *' })).toBeNull();
@@ -549,9 +922,9 @@ describe('file trees and directory review', () => {
       await openEntry();
       const read = mode === 'file' ? mocks.readFile : mocks.blame;
       const original = mode === 'file' ? 'file content' : 'original line';
-      const lookup = mode === 'file' ? { selector: 'textarea' } : {};
+      const lookup = mode === 'file' ? { selector: '.cm-line' } : {};
       const line = await screen.findByText(original, lookup);
-      const scroll = mode === 'file' ? line : line.closest('.document-content')!;
+      const scroll = line.closest(mode === 'file' ? '.cm-scroller' : '.document-content')!;
       scroll.scrollTop = 120;
       mocks.repository.mockResolvedValue(snapshot(true));
       const repositoryReads = mocks.repository.mock.calls.length;
@@ -572,7 +945,7 @@ describe('file trees and directory review', () => {
       await refocusWindow();
       await screen.findByText('updated', lookup);
       expect(read).toHaveBeenCalledTimes(3);
-      if (mode === 'file') expect(screen.getByRole('textbox', { name: '编辑文件内容' })).toBe(line);
+      if (mode === 'file') expect(editorView(screen.getByRole('textbox', { name: '编辑文件内容' })).scrollDOM).toBe(scroll);
       expect(scroll.scrollTop).toBe(120);
     } finally { vi.useRealTimers(); }
   });
@@ -612,7 +985,7 @@ describe('workspace interactions', () => {
     fireEvent.contextMenu(within(screen.getByRole('tree', { name: '更改目录树' })).getByText('notes.txt'));
     await user.click(screen.getByRole('menuitem', { name: '打开' }));
     const field = await screen.findByRole('textbox', { name: '编辑文件内容' });
-    fireEvent.change(field, { target: { value: 'not saved' } });
+    changeText(field, 'not saved');
     await user.click(screen.getByRole('tab', { name: '提交历史' }));
     await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'subject');
     await user.keyboard('{Control>}{Enter}{/Control}');
@@ -637,7 +1010,9 @@ describe('workspace interactions', () => {
     await user.click(screen.getByRole('tab', { name: '目录' }));
     await user.click(await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText('other.txt'));
     const documentEditor = await screen.findByRole('textbox', { name: '编辑文件内容' });
-    fireEvent.change(documentEditor, { target: { value: 'document draft\n' } });
+    changeText(documentEditor, 'document draft\n');
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: '文件内容' })).queryByText('未保存')).toBeNull();
     await user.click(screen.getByRole('tab', { name: '提交历史' }));
     expect((await saveMenu()).disabled).toBe(true);
     await user.keyboard('{Escape}');
@@ -649,6 +1024,100 @@ describe('workspace interactions', () => {
     expect(mocks.saveFile).toHaveBeenCalledTimes(2);
     expect(mocks.saveFile).toHaveBeenLastCalledWith(path, 'notes.txt', 'new\n', 'diff draft\n');
     expect((await saveMenu()).disabled).toBe(true);
+  });
+
+  it('offers a native copy for directory entries and copies Windows paths as plain text', async () => {
+    const user = userEvent.setup();
+    await navigator.clipboard.writeText('before');
+    const folder = directoryEntry('文档', { directory: true, expandable: true });
+    const file = directoryEntry('新 文件 #1.txt', { path: '文档/新 文件 #1.txt' });
+    mocks.directory.mockResolvedValue([folder, file]);
+    render(<App />); await open(user);
+    await user.click(screen.getByRole('tab', { name: '目录' }));
+    const tree = within(screen.getByRole('tree', { name: '仓库目录树' }));
+    const row = await tree.findByText(folder.name);
+    fireEvent.contextMenu(row);
+    await user.hover(screen.getByRole('menuitem', { name: '复制' }));
+    expect(screen.getAllByRole('menuitem').slice(1, 4).map(item => item.textContent)).toEqual(['复制文件', '相对路径', '完整路径']);
+    await user.click(screen.getByRole('menuitem', { name: '复制文件' }));
+    expect(mocks.copyFiles).toHaveBeenCalledWith(path, [folder.path]);
+    await user.click(row);
+    const child = await tree.findByText(file.name);
+    const copy = async (name: string) => {
+      fireEvent.contextMenu(child);
+      await user.click(screen.getByRole('menuitem', { name: '复制' }));
+      await user.click(screen.getByRole('menuitem', { name }));
+    };
+    await copy('复制文件');
+    expect(mocks.copyFiles).toHaveBeenLastCalledWith(path, [file.path]);
+    expect(await navigator.clipboard.readText()).toBe('before');
+    await copy('相对路径');
+    expect(await navigator.clipboard.readText()).toBe('文档\\新 文件 #1.txt');
+    await copy('完整路径');
+    expect(await navigator.clipboard.readText()).toBe('D:\\Code\\sample-project\\文档\\新 文件 #1.txt');
+    expect(mocks.copyFiles).toHaveBeenCalledTimes(2);
+    expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  it('copies all selected working files and only the current path of a staged rename', async () => {
+    const user = userEvent.setup();
+    const data = snapshot(false, '/work/repo/');
+    const renamed = { ...data.files[0], path: 'src/file #1.txt', originalPath: 'old.txt', indexStatus: 'R',
+      worktreeStatus: 'M', untracked: false, staged: true, unstaged: true };
+    data.files.push(renamed, { ...data.files[0], path: 'unselected' });
+    mocks.repository.mockResolvedValue(data);
+    render(<App />); await open(user);
+    const working = within(screen.getByRole('tree', { name: '更改目录树' }));
+    const staged = within(screen.getByRole('tree', { name: '暂存目录树' }));
+    await user.click(working.getByText('notes.txt'));
+    await user.keyboard('{Control>}'); await user.click(working.getByText('file #1.txt')); await user.keyboard('{/Control}');
+    const copy = async (row: HTMLElement, name: string) => {
+      fireEvent.contextMenu(row);
+      await user.click(screen.getByRole('menuitem', { name: '复制' }));
+      await user.click(screen.getByRole('menuitem', { name }));
+    };
+    await copy(working.getByText('notes.txt'), '复制文件');
+    expect(mocks.copyFiles).toHaveBeenCalledWith(data.path, ['notes.txt', renamed.path]);
+    await copy(working.getByText('file #1.txt'), '完整路径');
+    expect(await navigator.clipboard.readText()).toBe('/work/repo/notes.txt\n/work/repo/src/file #1.txt');
+    await copy(staged.getByText('file #1.txt'), '复制文件');
+    expect(mocks.copyFiles).toHaveBeenLastCalledWith(data.path, [renamed.path]);
+    expect(mocks.stage).not.toHaveBeenCalled();
+  });
+
+  it('keeps paths available for missing files and ignores the previous menu check', async () => {
+    const user = userEvent.setup();
+    const data = snapshot();
+    data.files.push({ ...data.files[0], path: 'gone.txt', worktreeStatus: 'D', unstaged: true, untracked: false });
+    mocks.repository.mockResolvedValue(data);
+    let finish!: () => void;
+    mocks.checkCopyFiles.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
+      .mockRejectedValue(new Error('文件或文件夹不存在或不可访问'));
+    render(<App />); await open(user);
+    const tree = within(screen.getByRole('tree', { name: '更改目录树' }));
+    fireEvent.contextMenu(tree.getByText('notes.txt'));
+    fireEvent.contextMenu(tree.getByText('gone.txt'));
+    await user.click(screen.getByRole('menuitem', { name: '复制' }));
+    await act(async () => finish());
+    const item = screen.getByRole<HTMLButtonElement>('menuitem', { name: '复制文件' });
+    expect(item.disabled).toBe(true);
+    expect(item.title).toContain('不存在');
+    expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: '完整路径' }).disabled).toBe(false);
+    await user.click(screen.getByRole('menuitem', { name: '相对路径' }));
+    expect(await navigator.clipboard.readText()).toBe('gone.txt');
+    expect(mocks.copyFiles).not.toHaveBeenCalled();
+  });
+
+  it('reports native clipboard failures instead of falling back to path text', async () => {
+    const user = userEvent.setup();
+    await navigator.clipboard.writeText('before');
+    mocks.copyFiles.mockRejectedValueOnce(new Error('无法将文件复制到系统剪贴板'));
+    render(<App />); await open(user);
+    fireEvent.contextMenu(within(screen.getByRole('tree', { name: '更改目录树' })).getByText('notes.txt'));
+    await user.click(screen.getByRole('menuitem', { name: '复制' }));
+    await user.click(screen.getByRole('menuitem', { name: '复制文件' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('无法将文件复制到系统剪贴板');
+    expect(await navigator.clipboard.readText()).toBe('before');
   });
 
   it('copies the open repository root from the repository menu', async () => {
@@ -722,14 +1191,18 @@ describe('workspace interactions', () => {
 
   it('commits unstaged files directly and keeps the draft if a hook rejects it', async () => {
     const user = userEvent.setup();
+    localStorage.setItem('reponook.preferences.v1', JSON.stringify({
+      projects: { [path]: { stagedOnly: true, template: 'legacy template' } },
+    }));
     mocks.commit.mockRejectedValue({ message: 'Hook rejected', details: 'pre-commit' });
     render(<App />); await open(user);
-    await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'direct commit');
+    expect(screen.getByText('将提交全部更改，包含未跟踪文件。')).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'direct commit{Enter}{Enter}body');
     await user.click(screen.getByRole('button', { name: '提交全部更改' }));
     await screen.findByText('Hook rejected');
-    expect(mocks.commit).toHaveBeenCalledWith(path, 'direct commit', false, ['notes.txt'], expect.objectContaining({ id: expect.any(String) }));
+    expect(mocks.commit).toHaveBeenCalledWith(path, 'direct commit\n\nbody', false, ['notes.txt'], expect.objectContaining({ id: expect.any(String) }));
     expect(mocks.stage).not.toHaveBeenCalled();
-    expect((screen.getByRole('textbox', { name: '提交信息' }) as HTMLTextAreaElement).value).toBe('direct commit');
+    expect((screen.getByRole('textbox', { name: '提交信息' }) as HTMLTextAreaElement).value).toBe('direct commit\n\nbody');
   });
 
   it('fills the full HEAD message and clears edited text when amend is unchecked', async () => {
@@ -971,7 +1444,7 @@ describe('workspace interactions', () => {
     data.history.commits[0].parents = ['bbbbbbbbbbbbbbb'];
     data.history.commits.push({ ...data.history.commits[0], hash: 'bbbbbbbbbbbbbbb', parents: [], subject: 'base commit', refs: [] });
     mocks.repository.mockResolvedValue(data); mocks.compare.mockResolvedValue({ path: 'compare', content: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/second.txt b/second.txt\n--- a/second.txt\n+++ b/second.txt\n@@ -1 +1 @@\n-before\n+after\n', binary: false, truncated: false });
-    render(<App />); await user.click(screen.getByRole('button', { name: /打开本地仓库/ })); await screen.findByText('工作区干净');
+    render(<App />); await user.click(screen.getByRole('button', { name: /打开本地仓库/ })); await screen.findByRole('button', { name: /base commit/ });
     const rows = document.querySelectorAll('.history-row');
     await user.click(rows[0]); await user.keyboard('{Control>}'); await user.click(rows[1]); await user.keyboard('{/Control}');
     fireEvent.contextMenu(rows[1]);
@@ -994,7 +1467,7 @@ describe('workspace interactions', () => {
     const user = userEvent.setup(); const data = snapshot(); data.files = [];
     data.history.commits[0].parents = ['bbbbbbbbbbbbbbb'];
     data.history.commits.push({ ...data.history.commits[0], hash: 'bbbbbbbbbbbbbbb', parents: [], subject: 'base commit', refs: [] }); mocks.repository.mockResolvedValue(data);
-    render(<App />); await user.click(screen.getByRole('button', { name: /打开本地仓库/ })); await screen.findByText('工作区干净');
+    render(<App />); await user.click(screen.getByRole('button', { name: /打开本地仓库/ })); await screen.findByRole('button', { name: /base commit/ });
     const rows = document.querySelectorAll('.history-row'); await user.click(rows[0]); await user.keyboard('{Shift>}'); await user.click(rows[1]); await user.keyboard('{/Shift}');
     fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: 'Squash 提交' }));
     const input = screen.getByRole('textbox', { name: '合并后的提交信息' }); await user.clear(input); await user.type(input, 'squashed changes');
@@ -1089,10 +1562,10 @@ describe('background activation updates', () => {
     mocks.directory.mockResolvedValue([directoryEntry('notes.txt'), directoryEntry('ignored.log', { ignored: true })]);
     await refocusWindow();
     await waitFor(() => expect(mocks.directoryChildren).toHaveBeenCalledTimes(2));
-    expect(within(tree).queryByText('ignored.log')).toBeNull();
+    expect((await within(tree).findByText('ignored.log')).nextElementSibling?.textContent).toBe('已忽略');
     await user.click(screen.getByRole('button', { name: '目录搜索设置' }));
-    await user.click(screen.getByRole('checkbox', { name: '包含忽略' }));
-    expect(await within(tree).findByText('ignored.log')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: '显示已忽略项' }));
+    expect(within(tree).queryByText('ignored.log')).toBeNull();
     expect(within(tree).getByText('notes.txt')).toBe(row);
     expect((screen.getByLabelText('提交信息') as HTMLTextAreaElement).value).toBe('keep my message');
   });
@@ -1101,19 +1574,19 @@ describe('background activation updates', () => {
     const user = userEvent.setup(); mocks.directory.mockResolvedValue([directoryEntry('notes.txt')]);
     render(<App />); await open(user); await user.click(screen.getByRole('tab', { name: '目录' }));
     await user.click(await within(screen.getByRole('tree', { name: '仓库目录树' })).findByText('notes.txt'));
-    const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '编辑文件内容' });
+    const editor = await screen.findByRole('textbox', { name: '编辑文件内容' });
     let finish!: (value: unknown) => void;
     mocks.readFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     await refocusWindow();
-    fireEvent.change(editor, { target: { value: 'my unsaved draft' } });
+    changeText(editor, 'my unsaved draft');
     await act(async () => finish({ path: 'notes.txt', content: 'external edit', binary: false, truncated: false }));
-    expect(editor.value).toBe('my unsaved draft');
+    expect(editorView(editor).state.doc.toString()).toBe('my unsaved draft');
     expect(screen.getByText(/文件已在外部变化/)).toBeTruthy();
     mocks.readFile.mockRejectedValueOnce({ message: 'file removed externally' });
     await refocusWindow();
     expect(screen.getByText(/file removed externally/)).toBeTruthy();
     expect(screen.getByRole('textbox', { name: '编辑文件内容' })).toBe(editor);
-    expect(editor.value).toBe('my unsaved draft');
+    expect(editorView(editor).state.doc.toString()).toBe('my unsaved draft');
     expect(mocks.saveFile).not.toHaveBeenCalled();
   });
 
@@ -1402,15 +1875,19 @@ describe('change review and repository isolation', () => {
     await user.click(within(working).getByTitle(sibling.path));
     await user.click(folder);
     fireEvent.contextMenu(folder);
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['暂存', '储藏', '撤销更改']);
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['复制', '暂存', '储藏', '撤销更改']);
+    await user.click(screen.getByRole('menuitem', { name: '复制' }));
+    await user.click(screen.getByRole('menuitem', { name: '相对路径' }));
+    expect(await navigator.clipboard.readText()).toBe('src\\app\\name.txt\r\nsrc\\app\\deep\\new [1].txt');
+    fireEvent.contextMenu(folder);
     await user.click(screen.getByRole('menuitem', { name: '暂存' }));
     expect(mocks.stage).toHaveBeenCalledWith(path, [renamed.path, nested.path], false, stageTask);
     await waitFor(() => expect(within(working).getByTitle(sibling.path).hasAttribute('disabled')).toBe(false));
     fireEvent.contextMenu(folder);
     await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
     expect(mocks.previewDiscard).toHaveBeenCalledWith(path, [renamed.path, nested.path]);
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain(nested.path);
+    const dialog = await screen.findByRole('dialog', { name: '撤销所选更改' });
+    expect(within(dialog).getByRole('paragraph').textContent).toBe('是否确实要撤消对这些2项的挂起的更改?');
     expect(dialog.textContent).not.toContain(sibling.path);
     expect(mocks.discard).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: '确定撤销' }));
@@ -1451,7 +1928,7 @@ describe('change review and repository isolation', () => {
     await user.click(tree.getByText('notes.txt'));
     await user.keyboard('{Control>}'); await user.click(tree.getByText('second.txt')); await user.keyboard('{/Control}');
     fireEvent.contextMenu(tree.getByText('notes.txt'));
-    for (const name of ['打开', '查看历史记录']) {
+    for (const name of ['打开', '打开方式', '查看历史记录']) {
       const item = screen.getByRole<HTMLButtonElement>('menuitem', { name });
       expect(item.disabled).toBe(true);
       await user.click(item);
@@ -1460,8 +1937,8 @@ describe('change review and repository isolation', () => {
     expect(mocks.fileHistory).not.toHaveBeenCalled();
     await user.keyboard('{Escape}');
     fireEvent.contextMenu(tree.getByText('third.txt'));
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['打开', '查看历史记录', '暂存', '储藏', '撤销更改']);
-    for (const name of ['打开', '查看历史记录']) {
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['打开', '打开方式', '复制', '查看历史记录', '暂存', '储藏', '撤销更改']);
+    for (const name of ['打开', '打开方式', '查看历史记录']) {
       expect(screen.getByRole<HTMLButtonElement>('menuitem', { name }).disabled).toBe(false);
     }
   });
@@ -1483,14 +1960,33 @@ describe('change review and repository isolation', () => {
     await waitFor(() => expect(mocks.stage).toHaveBeenLastCalledWith(path, ['notes.txt', 'second.txt', 'third.txt'], false, stageTask));
   });
 
+  it('keeps the discard title, puts only the question in the body and offers no snapshot actions', async () => {
+    const user = userEvent.setup();
+    render(<App />); await open(user);
+    fireEvent.contextMenu(within(screen.getByRole('tree', { name: '更改目录树' })).getByText('notes.txt'));
+    expect(screen.queryByRole('menuitem', { name: /快照/ })).toBeNull();
+    await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
+    const dialog = await screen.findByRole('dialog', { name: '撤销所选更改' });
+    expect(within(dialog).getByRole('heading').textContent).toBe('撤销所选更改');
+    expect(within(dialog).getByRole('paragraph').textContent).toBe('是否确实要撤消对这些1项的挂起的更改?');
+    expect(dialog.textContent).toBe('撤销所选更改是否确实要撤消对这些1项的挂起的更改?取消确定撤销');
+    expect(mocks.discard).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: '确定撤销' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mocks.discard).toHaveBeenCalledWith(path, [{ path: 'notes.txt', untracked: true, fingerprint: 'snapshot' }]);
+    await user.click(screen.getByRole('button', { name: '仓库' }));
+    expect(screen.getByRole('button', { name: /刷新仓库/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /快照/ })).toBeNull();
+  });
+
   it('confirms batch discard, cancels safely and retains the dialog on stale selection failure', async () => {
     const user = userEvent.setup(); const data = snapshot(); data.files.push({ ...data.files[0], path: 'second.txt' });
     mocks.repository.mockResolvedValue(data); render(<App />); await open(user);
     const rows = [...screen.getByLabelText('更改文件').querySelectorAll<HTMLButtonElement>('.change-file')];
     await user.click(rows[0]); await user.keyboard('{Shift>}'); await user.click(rows[1]); await user.keyboard('{/Shift}');
     fireEvent.contextMenu(rows[0]); await user.click(screen.getByRole('menuitem', { name: '撤销更改' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('second.txt（删除未跟踪文件）');
+    const dialog = await screen.findByRole('dialog', { name: '撤销所选更改' });
+    expect(dialog.textContent).toBe('撤销所选更改是否确实要撤消对这些2项的挂起的更改?取消确定撤销');
     expect(mocks.discard).not.toHaveBeenCalled();
     await waitFor(() => expect((within(dialog).getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(false));
     await user.click(within(dialog).getByRole('button', { name: '取消' }));
@@ -1628,7 +2124,13 @@ describe('core workbench flow', () => {
     await screen.findByRole('button', { name: '取消暂存 notes.txt' });
     await user.type(screen.getByRole('textbox', { name: '提交信息' }), 'feat: committed');
     await user.click(screen.getByRole('button', { name: '提交暂存更改' }));
-    await screen.findByText('工作区干净');
+    await screen.findByText('0 个更改');
+    expect(screen.queryByText('工作区干净')).toBeNull();
+    expect(screen.queryByText('没有待提交的更改')).toBeNull();
+    expect(screen.queryByTitle('仓库提交偏好')).toBeNull();
+    expect(screen.queryByTitle('插入提交模板')).toBeNull();
+    expect(screen.queryByTitle('分开编辑标题与正文')).toBeNull();
+    expect(screen.queryByLabelText('最近提交信息')).toBeNull();
     expect((screen.getByRole('textbox', { name: '提交信息' }) as HTMLTextAreaElement).value).toBe('');
     expect(mocks.commit).toHaveBeenCalledWith(path, 'feat: committed', false, null, expect.objectContaining({ id: expect.any(String) }));
   });

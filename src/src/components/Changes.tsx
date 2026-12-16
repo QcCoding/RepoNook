@@ -6,8 +6,7 @@ import { fileCode, fileName } from '../lib/display';
 import { buildFileTree, visibleTreeFiles } from '../lib/file-tree';
 import { FileTree } from './FileTree';
 import { CollapsibleSection } from './CollapsibleSection';
-import { ContextMenu } from './ContextMenu';
-import type { ContextState } from './ContextMenu';
+import { FileContextMenu, type FileContextState } from './FileContextMenu';
 import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 
 interface Props {
@@ -15,6 +14,7 @@ interface Props {
   collapsed: Record<string, boolean>; onToggle: (key: string) => void;
   onOpen: (selection: FileSelection) => void;
   onOpenDocument: (file: FileStatus) => void;
+  onOpenWith: (file: string) => void;
   onHistory: (file: FileStatus) => void;
   onConflict: (file: string) => void;
   onStage: (files: FileStatus[], unstage: boolean) => void;
@@ -30,11 +30,11 @@ const groups = {
 } as const;
 type Group = keyof typeof groups;
 
-export function Changes({ working, staged, unmerged, locked, collapsed, onToggle, onOpen, onOpenDocument, onHistory, onConflict, onStage, onDiscard, onStash, rootLabel, compact, treeCollapsed, onTreeToggle }: Props) {
+export function Changes({ working, staged, unmerged, locked, collapsed, onToggle, onOpen, onOpenDocument, onOpenWith, onHistory, onConflict, onStage, onDiscard, onStash, rootLabel, compact, treeCollapsed, onTreeToggle }: Props) {
   const shortcuts = useContext(ShortcutContext);
   const [selected, setSelected] = useState<{ group: Group; paths: string[]; anchor: string }>({ group: 'working', paths: [], anchor: '' });
   const selectedPaths = useMemo(() => new Set(selected.paths), [selected.paths]);
-  const [context, setContext] = useState<ContextState | null>(null);
+  const [context, setContext] = useState<FileContextState | null>(null);
   const closeContext = useCallback(() => setContext(null), []);
   useEffect(() => {
     setSelected((previous) => {
@@ -67,13 +67,18 @@ export function Changes({ working, staged, unmerged, locked, collapsed, onToggle
     const hasConflict = key === 'unmerged';
     const inIndex = key === 'staged';
     const multiple = chosen.length > 1;
-    setSelected({ group: key, paths: chosen.map((item) => item.path), anchor: file?.path ?? chosen[0].path });
-    setContext({ x: event.clientX, y: event.clientY, items: [
-      ...(file && !hasConflict ? [{ label: '打开', disabled: multiple, action: () => onOpenDocument(file) }] : []),
+    const paths = chosen.map(item => item.path);
+    setSelected({ group: key, paths, anchor: file?.path ?? chosen[0].path });
+    setContext({ x: event.clientX, y: event.clientY, files: paths, items: copy => [
+      ...(file && !hasConflict ? [
+        { label: '打开', disabled: multiple, action: () => onOpenDocument(file) },
+        { label: '打开方式', disabled: multiple, action: () => onOpenWith(file.path) },
+      ] : []),
       ...(file?.conflicted ? [{ label: '打开合并编辑器', action: () => onConflict(file.path) }] : []),
+      copy,
       ...(file ? [{ label: '查看历史记录', disabled: multiple || file.untracked || file.indexStatus === 'A', action: () => onHistory(file) }] : []),
       { label: inIndex ? '取消暂存' : '暂存', hint: hasConflict ? '包含冲突文件，暂存会将磁盘上的内容标记为已解决' : undefined, action: () => onStage(chosen, inIndex) },
-      { label: '储藏', disabled: !onStash || hasConflict, action: () => onStash?.(chosen.map(item => item.path)) },
+      { label: '储藏', disabled: !onStash || hasConflict, action: () => onStash?.(paths) },
       ...(!inIndex ? [{ label: '撤销更改', danger: true, disabled: hasConflict, action: () => onDiscard(chosen) }] : []),
     ] });
   };
@@ -108,5 +113,5 @@ export function Changes({ working, staged, unmerged, locked, collapsed, onToggle
       </div>} />}</div>
     </CollapsibleSection>;
   };
-  return <>{unmerged.length > 0 && group(unmerged, 'unmerged')}{group(working, 'working')}{group(staged, 'staged')}{context && <ContextMenu state={context} onClose={closeContext} />}</>;
+  return <>{unmerged.length > 0 && group(unmerged, 'unmerged')}{group(working, 'working')}{group(staged, 'staged')}{context && <FileContextMenu root={rootLabel} state={context} onClose={closeContext} />}</>;
 }

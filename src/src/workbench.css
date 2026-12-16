@@ -1,6 +1,6 @@
 .welcome-mode > aside, .welcome-mode .document-tabs, .no-left .explorer, .no-right .changes-panel { display: none; }
 .start-page { width: min(880px, 100%); padding: 36px; margin: auto; overflow: auto; }
-.start-heading, .start-columns button, .commit-meta, .draft-row, .batch-actions, .merge-status { display: flex; align-items: center; gap: 8px; }
+.start-heading, .start-columns button, .draft-row, .batch-actions, .merge-status { display: flex; align-items: center; gap: 8px; }
 .start-heading h1 { margin: 0 8px; color: var(--bright); font-size: 28px; }
 .start-columns { display: grid; grid-template-columns: minmax(190px, 1fr) minmax(0, 2fr); gap: 40px; margin-top: 34px; }
 .start-columns h2 { font-weight: 500; font-size: 1.17rem; color: var(--bright); margin: 0 0 14px; }
@@ -15,10 +15,7 @@
 .statusbar .git-version { max-width: 220px; overflow: hidden; }
 .main-toolbar .icon-button[aria-pressed=false] { color: var(--muted); }
 .tool-button b { color: var(--brand); font-size: .92rem; font-weight: 500; }
-.commit-meta { margin-bottom: 6px; gap: 4px; }
-.commit-meta select { min-width: 0; max-width: 110px; height: 24px; font-size: .92rem; }
 .commit-form { padding: 6px 12px 12px; overflow: auto; flex-shrink: 0; max-height: 54%; }
-.commit-form > input { margin: 0 0 4px; width: 100%; height: 30px; padding: 0 9px; }
 .commit-form textarea { height: 76px; }
 .commit-form .amend-option { margin: 8px 0; }
 .draft-row { justify-content: space-between; }

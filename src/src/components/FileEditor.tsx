@@ -1,10 +1,17 @@
-import { useCallback, useContext, useDeferredValue, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, isolateHistory, redo, selectLine } from '@codemirror/commands';
+import { bracketMatching, indentUnit } from '@codemirror/language';
+import { search, selectNextOccurrence } from '@codemirror/search';
+import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Decoration, drawSelection, EditorView, keymap, lineNumbers, type DecorationSet } from '@codemirror/view';
 import { diffLines } from 'diff';
-import { highlightFile } from '../lib/diff-presentation';
-import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
-import { highlightText, useTextSearch } from '../lib/use-text-search';
-import { TextSearchBar } from './TextSearchBar';
-import { LineHistoryAnnotation, type LineHistoryProps } from './LineHistory';
+import { configFormat } from '../lib/config-format';
+import { diffLanguage, highlightFile } from '../lib/diff-presentation';
+import { ShortcutContext } from '../lib/shortcuts';
+import { FileSearch } from './FileSearch';
+import { ConfigDiagnostics } from './ConfigDiagnostics';
+import { configureHistoryGutter, LineHistoryAnnotation, type LineHistoryProps } from './LineHistory';
 
 export type SaveFile = (file: string, expected: string, content: string, onSaved: () => void) => void;
 
@@ -25,112 +32,176 @@ export function restoreLineEndings(before: string, after: string) {
   }).join('');
 }
 
-export function FileEditor({ file, original, label, busy, hidden, autoFocus, onDirty, onSave, onSaved, onChange, saveRef, findRequest = 0, lineHistory }: {
+export interface FileSession { state: EditorState; scroll: ReturnType<EditorView['scrollSnapshot']> }
+
+interface Props {
   file: string; original: string; label: string; busy: boolean; hidden: boolean; autoFocus: boolean;
   onDirty: (dirty: boolean) => void; onSave: SaveFile; onSaved: (content: string) => void; onChange?: (value: string) => void;
-  saveRef: Ref<() => void>;
-  findRequest?: number;
+  saveRef: Ref<() => void>; session?: RefObject<FileSession | null>;
+  findRequest?: { replace: boolean };
   lineHistory?: LineHistoryProps;
-}) {
-  const baseline = useMemo(() => normalizeLines(original), [original]);
-  const shortcuts = useContext(ShortcutContext);
-  const [value, setValue] = useState(baseline);
-  const deferred = useDeferredValue(value);
-  const highlighted = useMemo(() => highlightFile(file, deferred), [file, deferred]);
-  const backdrop = useRef<HTMLPreElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const [viewport, setViewport] = useState({ top: 0, height: 600 });
-  const [historyLine, setHistoryLine] = useState(1);
-  const lineCount = useMemo(() => value.split('\n').length, [value]);
-  const firstLine = Math.max(1, Math.floor((viewport.top - 8) / 23));
-  const lastLine = Math.min(lineCount, Math.ceil((viewport.top + viewport.height) / 23) + 1);
-  const syncScroll = useCallback(() => {
-    const area = input.current;
-    const pre = backdrop.current;
-    if (!area || !pre) return;
-    // A real horizontal scrollbar reduces the textarea's viewport. The backdrop
-    // must have the same viewport, or its scrollTop clamps too early at EOF.
-    if (area.clientHeight) pre.style.height = `${area.clientHeight}px`;
-    pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft;
-    const next = { top: area.scrollTop, height: area.clientHeight || 600 };
-    setViewport(previous => previous.top === next.top && previous.height === next.height ? previous : next);
-  }, []);
-  const segments = useMemo(() => [{ id: 'file', text: value }], [value]);
-  const search = useTextSearch(segments, file, !hidden);
-  useLayoutEffect(() => { if (findRequest && !hidden) search.show(); }, [findRequest, hidden]);
-  const searchSpans = useMemo(() => highlightText(value === deferred
-    ? highlighted.flatMap((line, index) => [...(index ? [{ text: '\n', className: '' }] : []), ...line])
-    : [{ text: value, className: '' }], search.open ? search.query : '', search.current),
-  [highlighted, value, deferred, search.open, search.query, search.current]);
-  const renderedCode = useMemo(() => searchSpans.map((span, index) => <span key={index} className={span.className || undefined}>{span.text}</span>), [searchSpans]);
-  useLayoutEffect(syncScroll, [syncScroll, value, searchSpans, hidden]);
-  useLayoutEffect(() => {
-    if (!input.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(syncScroll);
-    observer.observe(input.current);
-    return () => observer.disconnect();
-  }, [syncScroll]);
-  useLayoutEffect(() => {
-    const match = search.current;
-    const area = input.current;
-    const pre = backdrop.current;
-    if (!match || !area || !pre || hidden || document.activeElement === area) return;
-    area.setSelectionRange(match.start, match.end);
-    const marker = pre.querySelector<HTMLElement>('.text-search-current');
-    if (!marker) return;
-    const bounds = marker.getBoundingClientRect();
-    const frame = pre.getBoundingClientRect();
-    area.scrollTop = Math.max(0, pre.scrollTop + bounds.top - frame.top - area.clientHeight / 2);
-    area.scrollLeft = Math.max(0, pre.scrollLeft + bounds.left - frame.left - 30);
-    syncScroll();
-  }, [search.current, search.request, hidden]);
-  const position = useRef<{ top: number; left: number; start: number; end: number } | null>(null);
-  useLayoutEffect(() => {
-    if (input.current && input.current.value !== baseline) {
-      const area = input.current;
-      position.current = { top: area.scrollTop, left: area.scrollLeft, start: area.selectionStart, end: area.selectionEnd };
+  diagnosticsHost?: HTMLElement | null;
+}
+
+const setSyntax = StateEffect.define<DecorationSet>();
+const syntax = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(marks, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setSyntax)) return effect.value;
+    return marks.map(transaction.changes);
+  },
+  provide: field => EditorView.decorations.from(field),
+});
+
+function syntaxMarks(file: string, text: string) {
+  const ranges = [];
+  let offset = 0;
+  for (const line of highlightFile(file, text)) {
+    for (const span of line) {
+      const end = offset + span.text.length;
+      if (span.className && end > offset) ranges.push(Decoration.mark({ class: span.className }).range(offset, end));
+      offset = end;
     }
-    setValue(baseline);
+    offset++;
+  }
+  return Decoration.set(ranges);
+}
+
+function indentAtCursor(view: EditorView) {
+  const { state } = view;
+  if (state.readOnly) return false;
+  if (state.selection.ranges.some(range => !range.empty)) return indentMore(view);
+  view.dispatch({ ...state.replaceSelection(state.facet(indentUnit)), scrollIntoView: true, userEvent: 'input' });
+  return true;
+}
+
+const historyStack = new Compartment();
+const editing = [historyStack.of(history()), EditorState.allowMultipleSelections.of(true)];
+const readOnly = new Compartment();
+const historyGutter = new Compartment();
+
+export function FileEditor(props: Props) {
+  const { file, original, label, hidden, autoFocus, busy, saveRef, lineHistory, session } = props;
+  const shortcuts = useContext(ShortcutContext);
+  const format = configFormat(file);
+  const baseline = useMemo(() => normalizeLines(original), [original]);
+  const latest = useRef({ ...props, baseline });
+  useLayoutEffect(() => { latest.current = { ...props, baseline }; });
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView>(null);
+  const [historyHost] = useState(() => document.createElement('span'));
+  const [panel] = useState(() => document.createElement('div'));
+  const [state, setState] = useState<EditorState>();
+  const value = useMemo(() => state?.doc.toString() ?? baseline, [state?.doc, baseline]);
+  const dirty = value !== baseline;
+  const save = useCallback(() => {
+    const view = editor.current;
+    const { busy, file, original, baseline, onSave, onDirty, onSaved } = latest.current;
+    if (!view || view.composing || busy) return;
+    const text = view.state.doc.toString();
+    if (text === baseline) return;
+    // Typing immediately after Ctrl+S must undo to the saved version first.
+    view.dispatch({ annotations: isolateHistory.of('full') });
+    const content = restoreLineEndings(original, text);
+    onSave(file, original, content, () => { onDirty(false); onSaved(content); });
+  }, []);
+  useImperativeHandle(saveRef, () => save, [save]);
+
+  useLayoutEffect(() => {
+    const text = latest.current.baseline;
+    const indent = text.match(/^(\t| {2,4})(?=\S)/m)?.[1] ?? '    ';
+    const extensions = [
+      editing, lineNumbers(), drawSelection(), bracketMatching(), syntax,
+      EditorState.tabSize.of(4), indentUnit.of(indent),
+      EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocapitalize: 'off' }),
+      readOnly.of(EditorState.readOnly.of(latest.current.busy)), historyGutter.of([]),
+      search({ literal: true, createPanel: () => ({ dom: panel, top: true }) }),
+      keymap.of([
+        { key: 'Tab', run: indentAtCursor, shift: indentLess },
+        { key: 'Mod-Shift-z', run: redo, preventDefault: true },
+        { key: 'Mod-d', run: selectNextOccurrence }, { key: 'Mod-l', run: selectLine },
+        ...historyKeymap, ...defaultKeymap,
+      ]),
+      EditorView.updateListener.of(update => {
+        if (update.docChanged || update.selectionSet) setState(update.state);
+        if (!update.docChanged || update.transactions.some(tr => tr.annotation(Transaction.addToHistory) === false)) return;
+        const { baseline, onChange, onDirty } = latest.current;
+        const next = update.state.doc.toString();
+        onChange?.(next);
+        onDirty(next !== baseline);
+      }),
+    ];
+    const saved = session?.current;
+    const resume = saved && saved.state.doc.toString() === text;
+    const initial = resume ? saved.state.update({ effects: StateEffect.reconfigure.of(extensions) }).state
+      : EditorState.create({ doc: text, extensions });
+    const view = new EditorView({ parent: host.current!, state: initial, scrollTo: resume ? saved.scroll : undefined });
+    editor.current = view;
+    setState(initial);
+    // A view may be remounted before CodeMirror's first layout measurement.
+    let pendingScroll = resume ? saved.scroll : undefined;
+    if (pendingScroll) view.requestMeasure({ read: () => { pendingScroll = undefined; } });
+    if (session) session.current = null;
+    return () => {
+      // Inactive clean tabs unmount. Retain only the document, selections and
+      // undo stack, without retaining DOM nodes, listeners or React callbacks.
+      if (session) session.current = {
+        state: view.state.update({ effects: StateEffect.reconfigure.of(editing) }).state,
+        scroll: pendingScroll ?? view.scrollSnapshot(),
+      };
+      view.destroy();
+      editor.current = null;
+    };
+  }, [file, label, session, panel]);
+
+  useLayoutEffect(() => {
+    const view = editor.current!;
+    if (view.state.doc.toString() === baseline) return;
+    // The parent accepts an external reload only for a clean document.
+    // Start a fresh undo stack so it cannot replay edits from a stale version.
+    const { anchor, head } = view.state.selection.main;
+    const { scrollTop, scrollLeft } = view.scrollDOM;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: baseline },
+      selection: { anchor: Math.min(anchor, baseline.length), head: Math.min(head, baseline.length) },
+      effects: [historyStack.reconfigure([]), setSyntax.of(Decoration.none)],
+      annotations: Transaction.addToHistory.of(false),
+    });
+    view.dispatch({ effects: historyStack.reconfigure(history()) });
+    view.scrollDOM.scrollTop = scrollTop;
+    view.scrollDOM.scrollLeft = scrollLeft;
   }, [baseline]);
   useLayoutEffect(() => {
-    if (!position.current || !input.current) return;
-    const { top, left, start, end } = position.current;
-    input.current.setSelectionRange(start, end);
-    input.current.scrollTop = top; input.current.scrollLeft = left;
-    syncScroll();
-    position.current = null;
-  }, [value]);
-  const dirty = value !== baseline;
-  const save = () => {
-    if (busy || !dirty) return;
-    const content = restoreLineEndings(original, value);
-    onSave(file, original, content, () => { onDirty(false); onSaved(content); });
-  };
-  useImperativeHandle(saveRef, () => save);
-  return <section ref={search.host} className="file-editor" aria-label={label} hidden={hidden} tabIndex={-1}>
-    <TextSearchBar search={search} />
-    <div className="file-editor-input" style={{ '--gutter-digits': String(lineCount).length } as CSSProperties}>
-      <div className="file-editor-gutter" onWheel={event => {
-        if (input.current && !event.ctrlKey && !event.metaKey) { input.current.scrollTop += event.deltaY; syncScroll(); }
-      }}>
-        <div className="file-editor-line-numbers" aria-hidden="true">{Array.from({ length: Math.max(0, lastLine - firstLine + 1) }, (_, index) => {
-          const number = firstLine + index;
-          return <span className="file-editor-line-number" key={number} data-line={number} style={{ top: 8 + (number - 1) * 23 - viewport.top }}>{lineHistory && !hidden && number === historyLine ? null : number}</span>;
-        })}</div>
-        {lineHistory && <LineHistoryAnnotation {...lineHistory} file={file} original={baseline} value={value} input={input} active={!hidden} onLineChange={setHistoryLine} />}
-      </div>
-      <div className="file-editor-text">
-      <pre className="code-syntax" ref={backdrop} aria-hidden="true">{renderedCode}{'\n'}</pre>
-      <textarea ref={input} aria-label={label} autoFocus={autoFocus} value={value} wrap="off" spellCheck={false} readOnly={busy}
-        onChange={(event) => { setValue(event.target.value); onChange?.(event.target.value); onDirty(event.target.value !== baseline); }}
-        onScroll={syncScroll}
-        onKeyDown={(event) => {
-          if (matchesShortcut(event.nativeEvent, shortcuts.saveFile)) { event.preventDefault(); save(); }
-        }} />
-      </div>
-    </div>
-    <div className="file-editor-actions"><span className="muted">{dirty ? '未保存' : ''}</span><span className="spacer" />
-      <button type="button" className="primary" disabled={busy || !dirty} onClick={save}>保存</button>
-    </div>
+    editor.current!.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(busy)) });
+  }, [busy, file]);
+  useLayoutEffect(() => {
+    configureHistoryGutter(editor.current!, historyGutter, historyHost, Boolean(lineHistory && !hidden));
+  }, [Boolean(lineHistory), hidden, historyHost, file]);
+  useLayoutEffect(() => {
+    if (hidden) return;
+    const view = editor.current!;
+    view.requestMeasure();
+    if (autoFocus && !document.querySelector('[role="dialog"]')) view.focus();
+  }, [hidden, autoFocus, file]);
+
+  useEffect(() => {
+    const view = editor.current;
+    if (!view || hidden || diffLanguage(file) === 'plaintext') return;
+    const timer = window.setTimeout(() => {
+      if (view.state.doc.toString() === value) view.dispatch({ effects: setSyntax.of(syntaxMarks(file, value)) });
+    }, dirty ? 120 : 0);
+    return () => window.clearTimeout(timer);
+  }, [file, value, dirty, hidden]);
+
+  const diagnostics = format && !hidden && state && editor.current
+    ? <ConfigDiagnostics view={editor.current} doc={state.doc} format={format} /> : null;
+  return <section className="file-editor" aria-label={label} hidden={hidden}>
+    <div ref={host} className="file-editor-input code-syntax" />
+    {state && editor.current && <FileSearch view={editor.current} state={state} panel={panel} hidden={hidden} busy={busy}
+      shortcuts={shortcuts} request={props.findRequest} save={save} />}
+    {lineHistory && state && <LineHistoryAnnotation {...lineHistory} file={file} original={baseline} value={value}
+      currentLine={state.doc.lineAt(state.selection.main.head).number} anchorHost={historyHost} active={!hidden}
+      onFocusEditor={() => editor.current?.focus()} />}
+    {diagnostics && (props.diagnosticsHost ? createPortal(diagnostics, props.diagnosticsHost) : diagnostics)}
   </section>;
 }

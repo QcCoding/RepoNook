@@ -1,6 +1,6 @@
 import { useCallback, useContext, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { Compartment, EditorState, RangeSet, StateEffect, StateField, Transaction } from '@codemirror/state';
-import { Decoration, EditorView, GutterMarker, WidgetType, drawSelection, gutter, gutterLineClass, keymap, lineNumbers, lineNumberMarkers } from '@codemirror/view';
+import { Decoration, EditorView, GutterMarker, WidgetType, drawSelection, gutter, gutterLineClass, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import type { DecorationSet } from '@codemirror/view';
 import type { Text } from '@codemirror/state';
@@ -10,7 +10,7 @@ import { matchesShortcut, ShortcutContext } from '../lib/shortcuts';
 import { normalizeLines, restoreLineEndings, type SaveFile } from './FileEditor';
 import { searchRanges } from '../lib/diff-search';
 import type { TextMatch } from '../lib/use-text-search';
-import { LineHistoryAnnotation, type LineHistoryProps } from './LineHistory';
+import { configureHistoryGutter, LineHistoryAnnotation, type LineHistoryProps } from './LineHistory';
 
 const additionMarker = new class extends GutterMarker {
   toDOM() { return document.createTextNode('+'); }
@@ -172,20 +172,8 @@ export function DiffEditor(props: Props) {
     return () => { window.removeEventListener('keydown', onKeyDown, true); view.destroy(); editor.current = null; };
   }, [decorations, readOnly, searchDecorations, historyGutter, save]);
   useLayoutEffect(() => {
-    const marker = new class extends GutterMarker {
-      toDOM() {
-        // CodeMirror can render the new row before removing the old marker.
-        // Give each row its own node and move only the React portal inside it.
-        const slot = document.createElement('span');
-        slot.className = 'line-history-slot';
-        slot.append(historyHost);
-        return slot;
-      }
-    }();
-    editor.current?.dom.querySelector('.cm-gutters')?.setAttribute('aria-hidden', props.lineHistory && props.historyActive ? 'false' : 'true');
-    editor.current?.dispatch({ effects: historyGutter.reconfigure(props.lineHistory && props.historyActive ? [
-      lineNumberMarkers.compute(['selection', 'doc'], state => RangeSet.of(marker.range(state.doc.lineAt(state.selection.main.head).from))),
-    ] : []) });
+    const view = editor.current;
+    if (view) configureHistoryGutter(view, historyGutter, historyHost, Boolean(props.lineHistory && props.historyActive));
   }, [Boolean(props.lineHistory), props.historyActive, historyGutter, historyHost]);
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: readOnly.reconfigure([

@@ -22,10 +22,10 @@ mod remotes;
 pub use remotes::*;
 mod changes;
 pub use changes::*;
-mod recovery;
-mod staging;
-pub use recovery::*;
 mod explorer;
+mod open_with;
+pub use open_with::*;
+mod staging;
 pub use explorer::*;
 mod completion;
 pub use completion::*;
@@ -356,36 +356,107 @@ pub fn scoped_history(
     Ok(HistoryPage { commits, has_more })
 }
 
-pub fn outgoing_commits(path: &Path, revision: Option<&str>) -> AppResult<Vec<String>> {
+struct HistoryBranch {
+    reference: String,
+    tip: String,
+    upstream_ref: String,
+}
+
+fn history_branch(path: &Path, revision: Option<&str>) -> AppResult<Option<HistoryBranch>> {
     let revision = revision.unwrap_or("HEAD");
-    let branch = if revision == "HEAD" {
+    let reference = if revision == "HEAD" {
         optional(path, &["symbolic-ref", "--quiet", "HEAD"])
     } else {
         revision.to_owned()
     };
-    if !branch.starts_with("refs/heads/") {
-        return Ok(Vec::new());
+    if !reference.starts_with("refs/heads/") {
+        return Ok(None);
     }
-    // Resolve both tips before computing the difference; tags and detached HEAD have no upstream.
-    let upstream = optional(
-        path,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{}@{{upstream}}^{{commit}}", &branch["refs/heads/".len()..]),
-        ],
-    );
-    if upstream.is_empty() {
-        return Ok(Vec::new());
-    }
-    let local = resolve_commit(path, &branch)?;
+    // Keep a configured but missing upstream distinct from a newly created branch.
     let output = run(
         path,
-        ["rev-list", &format!("{upstream}..{local}"), "--"],
-        "无法读取待推送提交",
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(upstream)",
+            &reference,
+        ],
+        "无法读取分支跟踪信息",
     )?;
-    Ok(string(&output).lines().map(str::to_owned).collect())
+    Ok(string(&output).lines().find_map(|line| {
+        let (name, tips) = line.split_once('\0')?;
+        let (tip, upstream_ref) = tips.split_once('\0')?;
+        (name == reference).then(|| HistoryBranch {
+            reference: name.to_owned(),
+            tip: tip.to_owned(),
+            upstream_ref: upstream_ref.to_owned(),
+        })
+    }))
+}
+
+impl HistoryBranch {
+    fn upstream_tip(&self, path: &Path) -> Option<String> {
+        if self.upstream_ref.is_empty() {
+            return None;
+        }
+        resolve_commit(path, &self.upstream_ref).ok()
+    }
+
+    fn creation_tip(&self, path: &Path) -> Option<String> {
+        // Only an explicit creation entry is a reliable baseline. The oldest
+        // remaining reflog entry may be a merge after earlier entries expired.
+        let base = optional(
+            path,
+            &[
+                "reflog",
+                "show",
+                "--grep-reflog=^branch: Created from ",
+                "-1",
+                "--format=%H",
+                &self.reference,
+                "--",
+            ],
+        );
+        if base.is_empty() || base == self.tip {
+            return None;
+        }
+        let check = raw(
+            Some(path),
+            ["merge-base", "--is-ancestor", &base, &self.tip],
+        )
+        .ok()?;
+        check.status.success().then_some(base)
+    }
+}
+
+pub fn commit_sync(path: &Path, revision: Option<&str>) -> AppResult<CommitSync> {
+    let Some(branch) = history_branch(path, revision)? else {
+        return Ok(CommitSync::default());
+    };
+    let comparison = if branch.upstream_ref.is_empty() {
+        branch.creation_tip(path)
+    } else {
+        branch.upstream_tip(path)
+    };
+    let Some(other) = comparison.filter(|tip| *tip != branch.tip) else {
+        return Ok(CommitSync::default());
+    };
+    // Compare reachability on this branch, even for commits already published
+    // on a different remote branch and subsequently merged here.
+    let range = format!("{}...{other}", branch.tip);
+    let output = run(
+        path,
+        ["rev-list", "--left-right", &range, "--"],
+        "无法读取传入和传出提交",
+    )?;
+    let mut sync = CommitSync::default();
+    for line in string(&output).lines() {
+        if let Some(hash) = line.strip_prefix('<') {
+            sync.outgoing.push(hash.to_owned());
+        } else if let Some(hash) = line.strip_prefix('>') {
+            sync.incoming.push(hash.to_owned());
+        }
+    }
+    Ok(sync)
 }
 
 fn history_args(
@@ -399,10 +470,18 @@ fn history_args(
         "-z".to_owned(),
         "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%D".to_owned(),
     ];
-    if divergence {
-        let head = resolve_commit(path, "HEAD")?;
-        let upstream = resolve_commit(path, "@{upstream}")?;
-        args.push(format!("{head}...{upstream}"));
+    if let Some(branch) = history_branch(path, revision)? {
+        let upstream = branch.upstream_tip(path);
+        if divergence {
+            let upstream =
+                upstream.ok_or_else(|| AppError::new("分支没有可用的上游", &branch.reference))?;
+            args.push(format!("{}...{upstream}", branch.tip));
+        } else {
+            // Git walks both tips together, so common ancestors appear only
+            // once and pagination and search use the same topological order.
+            args.push(branch.tip);
+            args.extend(upstream);
+        }
     } else {
         let revision = revision.unwrap_or("HEAD");
         match resolve_commit(path, revision) {

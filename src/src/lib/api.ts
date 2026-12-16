@@ -3,8 +3,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import type { ActionResult, AppError, BlameResult, BranchDeletionPreview, CommitFile, ConflictFile, CredentialInfo, DirectoryEntry, DiscardFile, FileDiff, FileSelection, GitOperation, GitSettings, GitTag, ReflogEntry, WorktreeInfo, HistoryPage, HistorySearch, IgnorePreview, PathCompletion, RelatedCommits, RemoteBranch, RemoteInput, Repository, TerminalEvent, TerminalCompletionContext } from '../types';
-import type { BranchCheckout, CheckoutOutcome } from '../types';
+import type { BranchCheckout, CheckoutOutcome, CommitSync } from '../types';
 import type { FileStatus } from '../types';
+import type { ExternalApplication, FileApplication } from './file-preview';
 
 export const desktop = isTauri();
 
@@ -32,14 +33,22 @@ export const api = {
   worktrees: (path: string) => command<WorktreeInfo[]>('get_worktrees', { path }),
   tags: (path: string) => command<GitTag[]>('get_tags', { path }),
   history: (path: string, skip: number, revision: string | null = null, divergence = false) => command<HistoryPage>('get_history', { path, skip, revision, divergence }),
-  outgoingCommits: (path: string, revision: string | null) => command<string[]>('get_outgoing_commits', { path, revision }),
+  commitSync: (path: string, revision: string) => command<CommitSync>('get_commit_sync', { path, revision }),
   searchHistory: (path: string, search: HistorySearch) => command<HistoryPage>('search_history', { path, search }),
   diff: (path: string, file: FileSelection) => command<FileDiff>('get_diff', { path, file: file.path, staged: file.staged, commit: file.commit ?? null, baseline: file.baseline ?? null, original: file.originalPath ?? null }),
   directory: (path: string) => command<DirectoryEntry[]>('get_directory', { path }),
   searchDirectory: (path: string, search: import('../types').DirectorySearch) => command<import('../types').DirectorySearchResult>('search_directory', { path, search }),
   directoryChildren: (path: string, directory: string) => command<DirectoryEntry[]>('get_directory_children', { path, directory }),
+  checkCopyFiles: (path: string, files: string[]) => command<void>('check_copy_files', { path, files }),
+  copyFiles: (path: string, files: string[]) => command<void>('copy_files', { path, files }),
   changedFiles: (path: string) => command<FileStatus[]>('get_changed_files', { path }),
   readFile: (path: string, file: string) => command<FileDiff>('read_file', { path, file }),
+  readHexPage: (path: string, file: string, offset: number) =>
+    command<{ size: number; offset: number; bytes: number[] }>('read_hex_page', { path, file, offset }),
+  fileApplications: (path: string, file: string) => command<FileApplication[]>('file_applications', { path, file }),
+  extensionApplications: (extension: string) => command<FileApplication[]>('extension_applications', { extension }),
+  openWithApplication: (path: string, file: string, application: ExternalApplication) =>
+    command<void>('open_with_application', { path, file, application }),
   saveFile: (path: string, file: string, expected: string, content: string) => command<ActionResult>('save_worktree_file', { path, file, expected, content }),
   filePreview: async (path: string, file: string) => {
     const bytes = await command<ArrayBuffer | number[]>('read_file_preview', { path, file });
@@ -63,8 +72,6 @@ export const api = {
   }),
   previewDiscard: (path: string, files: string[]) => command<DiscardFile[]>('preview_discard', { path, files }),
   discard: (path: string, files: DiscardFile[]) => command<ActionResult>('discard_files', { path, files }),
-  backupDiscard: (path: string, files: DiscardFile[]) => command<ActionResult>('discard_files', { path, files, backup: true }),
-  recover: (path: string) => command<ActionResult>('recover_discard', { path }),
   applyDiffHunk: (path: string, file: string, expected: string, hunk: number, operation: 'stage' | 'unstage' | 'discard') => command<ActionResult>('apply_diff_hunk', { path, file, expected, hunk, operation }),
   commit: (path: string, message: string, amend: boolean, paths: string[] | null, task: GitTaskRequest) => command<ActionResult>('commit_changes', { path, message, amend, paths, ...taskArguments(task) }),
   operation: (path: string, operation: GitOperation, task?: GitTaskRequest) => command<ActionResult>(task ? 'git_task_operation' : 'git_operation', { path, operation, ...(task && taskArguments(task)) }),

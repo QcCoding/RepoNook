@@ -10,6 +10,7 @@ export interface TerminalCompletionContext { branches: Branch[]; tags: string[];
 export interface RemoteBranch { remote: string; name: string; hash: string }
 export interface Commit { hash: string; parents: string[]; author: string; email: string; date: string; subject: string; refs: string[] }
 export interface HistoryPage { commits: Commit[]; hasMore: boolean }
+export interface CommitSync { outgoing: string[]; incoming: string[] }
 export interface HistoryFilters { author: string; since: string; until: string; path: string }
 export interface HistorySearch { query: string; skip: number; revision: string | null; divergence: boolean; file?: { path: string; directory: boolean }; filters?: HistoryFilters }
 export interface Remote { name: string; url: string; pushUrl: string; fetchUrls: string[]; pushUrls: string[] }
@@ -85,6 +86,7 @@ export interface WorktreeInfo { path: string; head: string; branch: string | nul
 export interface GitTag { oid: string; annotation: string | null; name: string; hash: string; commit: boolean }
 export interface Preferences {
   projects: Record<string, ProjectPreferences>;
+  openDefaults: Record<string, import('./lib/file-preview').OpenMethod>;
   pinned: string[];
   shortcuts: import('./lib/shortcuts').Shortcuts;
   recent: RecentRepository[]; lastRepositoryPath: string | null; theme: 'dark' | 'light';
@@ -95,7 +97,7 @@ export interface Preferences {
   collapsedFiles: Record<string, boolean>;
 }
 export interface ProjectPreferences {
-  remote?: string; stagedOnly?: boolean; template?: string;
+  remote?: string;
   leftWidth?: number; rightWidth?: number; outputHeight?: number;
   hideLeft?: boolean; hideRight?: boolean; hideBottom?: boolean;
   favoriteBranches?: string[]; recentBranches?: string[];

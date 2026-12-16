@@ -13,6 +13,9 @@ import type { GitTaskRequest } from './lib/api';
 import { changedPaths, fileName, keepLoadedHistory } from './lib/display';
 import { LocalUpdateContext, retainEqual } from './lib/local-updates';
 import { defaultPreferences, readPreferences, savePreferences } from './lib/preferences';
+import { defaultFileView, fileExtension, type OpenMethod } from './lib/file-preview';
+import { OpenWithDialog } from './components/OpenWithDialog';
+import { OpenDefaultsDialog } from './components/OpenDefaultsDialog';
 import { formatShortcut, matchesShortcut, ShortcutContext, type ShortcutAction } from './lib/shortcuts';
 import { Dialog } from './components/Dialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
@@ -28,7 +31,7 @@ import { RemoteManager } from './components/RemoteManager';
 import { Changes } from './components/Changes';
 import { CommitForm } from './components/CommitForm';
 import { ExitGuard } from './components/ExitGuard';
-import type { ProjectPreferences, HistoryFilters } from './types';
+import type { CommitSync, ProjectPreferences, HistoryFilters } from './types';
 import { Directory } from './components/Directory';
 import type { DocumentSelection } from './components/DocumentViewer';
 import type { SaveFile } from './components/FileEditor';
@@ -47,7 +50,7 @@ import type { Confirmation } from './components/ConfirmationDialog';
 import type { ActionResult, Commit, DirectoryEntry, FileDiff, FileSelection, FileStatus, HistoryPage, LogEntry, Preferences, RemoteBranch, Repository, PerformAction, SyncOperation } from './types';
 import type { BranchCheckout, CheckoutOutcome, CheckoutStrategy, LineHistoryEntry } from './types';
 
-type Modal = 'manage' | 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'tags' | 'worktrees' | 'reflog' | null;
+type Modal = 'manage' | 'clone' | 'init' | 'branch' | 'about' | 'shortcuts' | 'remotes' | 'settings' | 'openDefaults' | 'tags' | 'worktrees' | 'reflog' | null;
 import { MainMenu, type Menu } from './components/MainMenu';
 import { Welcome } from './components/Welcome';
 import { QuickPicker } from './components/QuickPicker';
@@ -124,9 +127,9 @@ function Workbench() {
   const logId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [picker, setPicker] = useState<'commands' | 'files' | null>(null);
+  const [openWith, setOpenWith] = useState<{ file: string; failure?: string } | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [backup, setBackup] = useState<{ path: string; files: string[] } | null>(null);
   const [pathInput, setPathInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [branchInput, setBranchInput] = useState('');
@@ -163,7 +166,6 @@ function Workbench() {
   const [repoSearch, setRepoSearch] = useState('');
   const branchQuery = repoSearch.trim();
   const [remoteRevision, setRemoteRevision] = useState(0);
-  const [commitHistory, setCommitHistory] = useState<Record<string, string[]>>({});
   const [terminalRequest, setTerminalRequest] = useState<TerminalRequest | null>(null);
   const [outputRequest, setOutputRequest] = useState(0);
   const [terminalRuns, setTerminalRuns] = useState<Record<string, ReadonlySet<string>>>({});
@@ -188,7 +190,7 @@ function Workbench() {
     setPreferences(prev => ({ ...prev, leftWidth: leftWidth ?? prev.leftWidth, rightWidth: rightWidth ?? prev.rightWidth, outputHeight: outputHeight ?? prev.outputHeight,
       projects: { ...prev.projects, [path]: { ...prev.projects[path], ...patch } } }));
   };
-  const canSubmit = Boolean(repository && !repository.operation && !conflicted && (stagedFiles.length || (!project.stagedOnly && workingFiles.length) || amend));
+  const canSubmit = Boolean(repository && !repository.operation && !conflicted && (stagedFiles.length || workingFiles.length || amend));
   const draftKey = repository ? amend ? repository.path + '\0' + repository.head : repository.path : '';
   const message = drafts[draftKey] ?? (amend ? repository?.headMessage ?? '' : '');
   const locked = Boolean(busy) || loading || Boolean(repository && terminalRuns[repository.path]);
@@ -292,7 +294,7 @@ function Workbench() {
       if (previous?.head !== next.head || previous?.branch !== next.branch) setAmend(false);
       if (switched) {
         setConfirmation(null); setModal(null);
-        setTabs([]); setEditorId(''); setTab('history'); setAmend(false);
+        setTabs([]); setEditorId(''); setTab('history'); setAmend(false); setOpenWith(null);
 
         setCommitTabOpen(false); setInspectedCommit(null); setRightTab((previous) => previous === 'commit' ? 'changes' : previous);
         setRepoSearch(''); setCheckoutPrompt(null);
@@ -416,7 +418,7 @@ function Workbench() {
   const submit = () => {
     if (!repository || !message.trim() || !canSubmit) return;
     const path = repository.path;
-    const all = !project.stagedOnly && !stagedFiles.length && workingFiles.length > 0;
+    const all = !stagedFiles.length && workingFiles.length > 0;
     const scope = all ? workingFiles : stagedFiles;
     const dirty = pending.filter(item => scope.some(row => row.path === item.file.path));
     if (dirty.length) {
@@ -427,7 +429,6 @@ function Workbench() {
     const paths = all ? changedPaths(workingFiles) : null;
     const label = amend ? '修改最近一次提交' : all ? '提交全部更改' : '提交暂存更改';
     performGitTask(label, task => api.commit(path, message, amend, paths, task), () => {
-      setCommitHistory(prev => ({ ...prev, [path]: [message, ...(prev[path] ?? []).filter(m => m !== message)].slice(0, 10) }));
       setDrafts(prev => { const copy = { ...prev }; delete copy[draftKey]; return copy; });
       setAmend(false);
     });
@@ -445,12 +446,46 @@ function Workbench() {
     const previous = tabs.find(t => t.id === item.id);
     if (previous?.dirty && (editorId !== item.id || tab !== 'editor')) { selectTab(previous); return; }
     confirmDiscard(previous ? [previous] : [], () => {
-      setTabs(prev => previous ? prev.map(t => t.id === item.id ? { ...item, pinned: t.pinned } : t) : [...prev, item]);
+      setTabs(prev => previous ? prev.map(t => t.id === item.id ? { ...item, pinned: t.pinned, session: t.dirty ? item.session : t.session } : t) : [...prev, item]);
       selectTab(item);
     });
   };
   const openFile = (file: FileSelection) => openEditor(createTab({ kind: 'diff', file }));
   const openDocument = (file: DocumentSelection) => openEditor(createTab({ kind: 'document', file }));
+  const chooseOpenMethod = (file: string) => setOpenWith({ file });
+  const setOpenDefault = (file: string, method?: OpenMethod) => {
+    const ext = fileExtension(file);
+    if (!ext) return;
+    setPreferences(prev => {
+      const openDefaults = { ...prev.openDefaults };
+      if (method) openDefaults[ext] = method;
+      else delete openDefaults[ext];
+      return { ...prev, openDefaults };
+    });
+  };
+  const openWorktree = async (file: string, choice?: OpenMethod, remember = false) => {
+    if (!repository) return;
+    const method = choice ?? preferences.openDefaults[fileExtension(file)] ?? defaultFileView(file);
+    if (typeof method === 'string') {
+      const item = createTab({ kind: 'document', file: { path: file, mode: 'file', view: method } });
+      const draft = tabs.find(t => t.id === item.id && t.dirty);
+      if (draft && choice) {
+        // Switching views must keep the mounted editor and its unsaved buffer.
+        setTabs(prev => prev.map(t => t.id === draft.id && t.kind === 'document'
+          ? { ...t, file: { ...t.file, view: method } } : t));
+        selectTab(draft);
+      } else openEditor(item);
+    } else {
+      try { await api.openWithApplication(repository.path, file, method); }
+      catch (reason) {
+        if (choice) throw reason;
+        if (repoRef.current?.path === repository.path) setOpenWith({ file, failure: asError(reason).message });
+        return;
+      }
+    }
+    if (remember) setOpenDefault(file, method);
+    if (choice) setOpenWith(null);
+  };
   const openLineHistory = (entry: LineHistoryEntry) => {
     if (!repository) return;
     showCommit(entry.commit, [entry.commit.hash]);
@@ -484,13 +519,11 @@ function Workbench() {
     void perform('检查待撤销文件', async () => {
       const preview = await api.previewDiscard(repo.path, files.map((file) => file.path));
       if (repoRef.current?.path === repo.path) {
-        setConfirmation({ title: '撤销所选更改',
-          description: `将撤销 ${preview.length} 个文件的未暂存更改。已跟踪文件恢复到暂存区版本，已暂存内容保留；未跟踪文件将从磁盘删除。直接撤销无法恢复。快照仅限本次会话、总计 16 MiB 内的普通文件。`,
-          backup: () => void perform('保留快照并撤销', () => api.backupDiscard(repo.path, preview), { after: () => {
-            setBackup({ path: repo.path, files: preview.map(file => file.path) }); setConfirmation(null);
-          } }),
-          details: preview.map((file) => `${file.path}${file.untracked ? '（删除未跟踪文件）' : ''}`), confirmAction: '撤销',
-          onConfirm: () => { void perform('撤销所选更改', () => api.discard(repo.path, preview), { after: () => setConfirmation(null) }); },
+        setConfirmation({
+          title: '撤销所选更改',
+          description: `是否确实要撤消对这些${preview.length}项的挂起的更改?`,
+          confirmAction: '撤销',
+          onConfirm: () => void perform('撤销所选更改', () => api.discard(repo.path, preview), { after: () => setConfirmation(null) }),
         });
       }
       return { message: '已检查待撤销文件，请确认', stdout: '', stderr: '' };
@@ -613,26 +646,34 @@ function Workbench() {
   };
   const actions = useGitActions({ runGitTask, repository, commits: displayHistory.commits, selectedHashes, locked, revision: historyScope.revision, divergence: historyScope.divergence, perform, browse: browseHistory, refreshRemotes, synchronize, pushRemote, checkout,
     fileHistory: historyScope.file, select: selectCommit, showCommit, review: (path, title, value) => { if (repoRef.current?.path === path) { setReview({ path, title, diff: value }); setTab('review'); } }, refresh: () => { void refresh('manual'); } });
-  const branchTip = repository?.branches.find((branch) => `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === historyScope.revision)?.hash ?? historyScope.remote?.hash;
-  const upstreamTip = historyScope.divergence ? repository?.branches.find((branch) => branch.name === repository.upstream)?.hash : undefined;
-  const historyTip = historyScope.divergence ? `${repository?.head}:${repository?.upstream}:${upstreamTip}`
-    : historyScope.file || historyScope.revision === 'HEAD' || historyScope.revision === `refs/heads/${repository?.branch}` ? repository?.head : branchTip;
-  const outgoingBranch = repository?.branches.find(branch => !branch.remote &&
-    (historyScope.file || historyScope.divergence || historyScope.revision === 'HEAD' ? branch.current && !repository.detached : `refs/heads/${branch.name}` === historyScope.revision));
-  const outgoingUpstream = repository?.branches.find(branch => outgoingBranch?.upstreamRef
-    ? `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === outgoingBranch.upstreamRef : branch.name === outgoingBranch?.upstream);
-  const outgoingRevision = outgoingBranch?.upstream ? `refs/heads/${outgoingBranch.name}` : null;
-  const outgoingKey = JSON.stringify([repository?.path, outgoingRevision, outgoingBranch?.hash, outgoingBranch?.upstream, outgoingUpstream?.hash, manualRevision, localRevision]);
-  const [outgoing, setOutgoing] = useState<{ key: string; hashes: string[] }>();
+  const followsHead = historyScope.file || historyScope.revision === 'HEAD';
+  const selectedBranch = repository?.branches.find(branch => followsHead
+    ? branch.current && !repository.detached
+    : `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === historyScope.revision);
+  const localBranch = selectedBranch?.remote ? undefined : selectedBranch;
+  const syncRevision = localBranch && `refs/heads/${localBranch.name}`;
+  const upstreamTip = localBranch?.upstream && repository?.branches.find(branch => localBranch.upstreamRef
+    ? `refs/${branch.remote ? 'remotes' : 'heads'}/${branch.name}` === localBranch.upstreamRef : branch.name === localBranch.upstream)?.hash;
+  const branchTip = followsHead || localBranch?.current ? repository?.head : selectedBranch?.hash ?? historyScope.remote?.hash;
+  // The upstream alone can move after a fetch, invalidating previously loaded pages.
+  const historyTip = localBranch && !historyScope.file
+    ? JSON.stringify([syncRevision, branchTip, localBranch.upstreamRef || localBranch.upstream, upstreamTip])
+    : branchTip;
+  const syncKey = JSON.stringify([repository?.path, syncRevision, historyTip, upstreamTip, manualRevision, localRevision]);
+  const [commitSync, setCommitSync] = useState<{ key: string; directions: Map<string, keyof CommitSync> }>();
   useEffect(() => {
-    if (!repository?.hasHead || !outgoingRevision) return;
+    if (!repository || !syncRevision) return;
     let active = true;
-    void api.outgoingCommits(repository.path, outgoingRevision).then(hashes => {
-      if (active) setOutgoing({ key: outgoingKey, hashes });
-    }).catch(reason => { if (active) { setOutgoing({ key: outgoingKey, hashes: [] }); report(reason); } });
+    void api.commitSync(repository.path, syncRevision).then(({ incoming, outgoing }) => {
+      if (!active) return;
+      const directions = new Map<string, keyof CommitSync>();
+      for (const hash of incoming) directions.set(hash, 'incoming');
+      for (const hash of outgoing) directions.set(hash, 'outgoing');
+      setCommitSync({ key: syncKey, directions });
+    }).catch(reason => { if (active) { setCommitSync(undefined); report(reason); } });
     return () => { active = false; };
-  }, [repository?.path, repository?.hasHead, outgoingRevision, outgoingKey, report]);
-  const outgoingHashes = useMemo(() => new Set(outgoing?.key === outgoingKey ? outgoing.hashes : []), [outgoing, outgoingKey]);
+  }, [repository?.path, syncRevision, syncKey, report]);
+  const directions = commitSync?.key === syncKey ? commitSync.directions : undefined;
   const loadedHistoryTip = useRef<string | undefined>(undefined);
   const loadedHistoryScope = useRef<HistoryScope | null>(null);
   const lastHistoryRequest = useRef({ scope: null as HistoryScope | null, path: '', manualRevision: 0 });
@@ -779,13 +820,14 @@ function Workbench() {
       if (document.querySelector('[role="dialog"]') || modal || confirmation || checkoutPrompt || actions.hasPrompt) return;
       const shortcuts = preferences.shortcuts;
       const inTerminal = event.target instanceof Element && event.target.closest('.terminal-pane');
+      const inFile = event.target instanceof Element && event.target.closest('.file-editor');
       const action = matchesShortcut(event, shortcuts.openTerminal) ? openTerminal
         : matchesShortcut(event, shortcuts.refresh) ? () => { if (!locked) void refresh('manual'); }
         : inTerminal ? null
         : matchesShortcut(event, shortcuts.quickOpen) ? () => { if (repository && !locked) setPicker('files'); }
         : matchesShortcut(event, shortcuts.commandPalette) ? () => setPicker('commands')
         : matchesShortcut(event, shortcuts.openRepository) ? () => { if (!locked && desktop) void openRepository(); }
-        : matchesShortcut(event, shortcuts.submit) ? () => { if (!locked) submit(); }
+        : !inFile && matchesShortcut(event, shortcuts.submit) ? () => { if (!locked) submit(); }
         : null;
       if (action) {
         event.preventDefault();
@@ -810,16 +852,11 @@ function Workbench() {
       <hr />
       {menuAction('保存当前文件', saveCurrentFile, !canSaveCurrentFile, 'saveFile')}
       <hr />
+      {menuAction('默认打开方式', () => setModal('openDefaults'), locked)}
       {menuAction('设置', () => setModal('settings'), locked)}
     </>,
     仓库: <>
       {menuAction('刷新仓库', () => { void refresh('manual'); }, !repository || locked, 'refresh')}
-      {menuAction('恢复上次撤销快照', () => {
-        if (backup && repository?.path === backup.path) setConfirmation({
-          title: '恢复上次撤销快照', description: '将文件恢复到撤销前的状态。暂存区保持不变。', details: backup.files, confirmAction: '恢复',
-          onConfirm: () => void perform('恢复撤销前的文件', () => api.recover(backup.path), { after: () => { setBackup(null); setConfirmation(null); } }),
-        });
-      }, !backup || repository?.path !== backup.path || locked || hasEdits || conflictDirty)}
       {menuAction('复制仓库路径', copyRepositoryPath, !repository || loading)}
       {menuAction('在文件管理器中显示', () => { if (repository) void api.reveal(repository.path).catch(report); }, !repository || !desktop)}
       <hr />
@@ -908,7 +945,7 @@ function Workbench() {
           : tab === 'editor' || tab === 'conflict' ? null
           : tab === 'review' && review?.path === repository.path ? <DiffViewer diff={review.diff} selection={{ path: review.title, staged: false }} loading={false} error="" label="提交 / 储藏" repositoryPath={repository.path} onLineHistory={openLineHistory} />
           : <History onOpen={showCommit} filters={historyScope.filters} fileScope={!!historyScope.file}
-            onFilters={filters => { const query = historySearch; changeHistoryScope({ ...historyScope, filters }); setHistorySearch(query); }} outgoingHashes={outgoingHashes} repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={(!historyScope.file || historyScope.file.directory) && !historyScope.filters} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
+            onFilters={filters => { const query = historySearch; changeHistoryScope({ ...historyScope, filters }); setHistorySearch(query); }} directions={directions} repository={repository} history={displayHistory} selected={selectedCommit} onSelect={selectCommit} onLoadMore={() => { void loadMore(); }} loadingMore={loadingMore} selectedHashes={selectedHashes} onContext={actions.commitContext} scopeLabel={historyScope.label} notice={historyNotice} showGraph={(!historyScope.file || historyScope.file.directory) && !historyScope.filters} query={historySearch} onSearch={changeHistorySearch} loading={historyLoading} onNavigate={actions.navigate} />}
         {repository && tabs.map(item => {
           if (item.id !== editorId && !item.dirty) return null;
           const hidden = tab !== 'editor' || item.id !== editorId || loading;
@@ -918,10 +955,11 @@ function Workbench() {
           return item.kind === 'diff' ? <DiffTab key={key} path={repository.path} item={item} revision={changesRevision} hidden={hidden}
             query={commitTabOpen && item.file.commit === inspectedCommit?.hash ? commitSearchQuery : ''}
             locked={locked || Boolean(modal || confirmation)} onDirty={onDirty} onSave={saveFile} onHistory={openLineHistory}
-            edit={() => openDocument({ path: item.file.path, mode: 'file' })} onHunk={applyDiffHunk} />
+            edit={() => openDocument({ path: item.file.path, mode: 'file', view: 'editor' })} onHunk={applyDiffHunk} />
           : <DocumentViewer key={key} repositoryPath={repository.path} selection={item.file} hidden={hidden} onHistory={browseHistory}
+            onOpenWith={() => chooseOpenMethod(item.file.path)}
             onEdit={editorPath ? () => { void api.openExternalEditor(repository.path, item.file.path).catch(report); } : undefined}
-            busy={locked} onSave={saveFile} onDirty={onDirty} saveRef={item.save} onLineHistory={openLineHistory} />;
+            busy={locked} onSave={saveFile} onDirty={onDirty} saveRef={item.save} session={item.session} onLineHistory={openLineHistory} />;
         })}
         {repository && conflictFile && <ConflictEditor key={`${repository.path}\0${conflictFile}`} repository={repository.path} file={conflictFile} active={tab === 'conflict' && !loading} locked={locked || Boolean(modal || confirmation)}
           layout={preferences.conflictLayout} onLayout={(conflictLayout) => patchPreferences({ conflictLayout })}
@@ -942,20 +980,22 @@ function Workbench() {
             query={commitSearchQuery} onQueryChange={(query) => setCommitSearch({ repository: repository.path, commit: inspectedCommit.hash, query })}
             collapsed={fileTreeCollapsed('history')} onToggle={(path) => toggleFileTree('history', path)} onOpen={openFile} onError={report} /> : <p className="panel-hint">选择提交，查看详情和变更文件。</p>}
         </div>}
-        {repository ? <Directory key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)} onOpen={(entry) => openDocument({ path: entry.path, mode: 'file' })} onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}
+        {repository ? <Directory key={repository.path} repository={repository} revision={directoryRevision} visible={rightTab === 'directory'} locked={locked} collapsed={fileTreeCollapsed('directory')} onToggle={(path) => toggleFileTree('directory', path)}
+          onOpen={entry => void openWorktree(entry.path)} onOpenWith={chooseOpenMethod}
+          onHistory={browseFileHistory} onCompare={(entry) => { if (entry.canCompare) openFile({ path: entry.path, staged: false, baseline: 'head' }); }} onIgnore={ignoreItem} onBlame={(entry) => openDocument({ path: entry.path, mode: 'blame' })} /> : rightTab === 'directory' && <p className="panel-hint">打开仓库后浏览工作目录。</p>}
         <div className="git-changes-content" hidden={rightTab !== 'changes'}><div className="changes-branch"><GitBranch size={14} /><strong className="ellipsis">{repository?.branch ?? '未打开仓库'}</strong>{repository && <span className="count">{repository.files.length}</span>}</div>{repository?.operation && <div className="operation-state"><strong>正在进行 {repository.operation}</strong><p>{conflicted ? '打开未合并的文件，接受合并后继续。' : emptyCherryPick ? '当前挑拣没有待提交的更改。' : '可继续完成或中止当前操作。'}</p><div>{emptyCherryPick ? <button disabled={locked} onClick={actions.skipEmptyCherryPick}>跳过空提交</button> : <button disabled={locked || conflicted} onClick={actions.continueOperation}>继续操作</button>}<button disabled={locked} onClick={actions.abortOperation}>中止操作</button></div></div>}
         <div className="changes-scroll">
-          <Changes key={repository?.path ?? 'welcome'} working={workingFiles} staged={stagedFiles} unmerged={unmergedFiles} locked={locked} collapsed={preferences.collapsedSections} onToggle={toggleSection} onOpen={openFile} onOpenDocument={(file) => openDocument({ path: file.path, mode: 'file' })} onHistory={(file) => browseFileHistory({ path: file.originalPath ?? file.path, directory: false })} onConflict={openConflict} onStash={repository?.hasHead && !repository.operation && !conflicted ? actions.createStash : undefined} onStage={stageFiles} onDiscard={discardFiles} rootLabel={repository?.path ?? ''} compact={preferences.compactChanges} treeCollapsed={fileTreeCollapsed} onTreeToggle={toggleFileTree} />
+          <Changes key={repository?.path ?? 'welcome'} working={workingFiles} staged={stagedFiles} unmerged={unmergedFiles} locked={locked} collapsed={preferences.collapsedSections} onToggle={toggleSection} onOpen={openFile}
+            onOpenDocument={file => void openWorktree(file.path)} onOpenWith={chooseOpenMethod}
+            onHistory={(file) => browseFileHistory({ path: file.originalPath ?? file.path, directory: false })} onConflict={openConflict} onStash={repository?.hasHead && !repository.operation && !conflicted ? actions.createStash : undefined} onStage={stageFiles} onDiscard={discardFiles} rootLabel={repository?.path ?? ''} compact={preferences.compactChanges} treeCollapsed={fileTreeCollapsed} onTreeToggle={toggleFileTree} />
           <CollapsibleSection title="储藏" count={repository?.stashes.length ?? 0} collapsed={Boolean(preferences.collapsedSections[`stashes:${repository?.path ?? ''}`])} onToggle={() => toggleSection(`stashes:${repository?.path ?? ''}`)} actions={<button className="icon-button" aria-label="储藏更改" title="储藏更改" onClick={() => actions.createStash()} disabled={locked || !repository?.hasHead || !repository.files.length || conflicted || Boolean(repository.operation)}><Plus size={14} /></button>}>
             {!!repository?.stashes.length && <div className="stash-repository" title={repository.path}>当前仓库：{repository.name}</div>}
             {repository?.stashes.map((stash) => <button className="stash-row" key={`${repository.path}:${stash.hash}`} aria-label={stash.message + ' ' + stash.reference} onClick={() => actions.showStash(stash)} onContextMenu={(event) => actions.stashContext(event, stash)} disabled={locked} title={stash.message + '\n右键应用、弹出或删除'}><FolderGit2 size={14} /><span className="ellipsis">{stash.message}</span><span className="muted">{stash.reference}</span></button>)}
           </CollapsibleSection>
-          {repository && !repository.files.length && <div className="clean-state"><CircleCheck size={25} strokeWidth={1.4} /><span>工作区干净</span><small>没有待提交的更改</small></div>}
         </div>
         <CommitForm key={repository?.path} repo={repository} busy={busy} locked={locked} canSubmit={canSubmit} message={message}
-          staged={stagedFiles.length} working={workingFiles.length} amend={amend} onAmend={setAmend} options={project} onOptions={patchProject}
-          onMessage={value => { if (repository) setDrafts(prev => ({ ...prev, [draftKey]: value })); }} submit={submit}
-          recent={commitHistory[repository?.path ?? ''] ?? []} />
+          staged={stagedFiles.length} working={workingFiles.length} amend={amend} onAmend={setAmend}
+          onMessage={value => { if (repository) setDrafts(prev => ({ ...prev, [draftKey]: value })); }} submit={submit} />
         </div>
       </aside>
     </div>
@@ -965,8 +1005,12 @@ function Workbench() {
       <button onClick={openTerminal} disabled={!repository || !desktop || loading} title="打开命令行"><Terminal size={13} />命令行</button><button onClick={() => preferences.showOutput ? patchPreferences({ showOutput: false }) : showOutput()} title="显示或关闭输出"><PanelBottom size={13} />输出</button><span className="git-version">{gitVersion}</span></footer>
     {success && !locked && <div role="status" className="task-success"><CircleCheck size={15}/><span className="ellipsis">{success}</span></div>}
     {actions.dialogs}
+    {openWith && repository && <OpenWithDialog key={openWith.file} repository={repository.path} {...openWith}
+      saved={preferences.openDefaults[fileExtension(openWith.file)]}
+      onOpen={(method, remember) => openWorktree(openWith.file, method, remember)}
+      onReset={() => setOpenDefault(openWith.file)} onClose={() => setOpenWith(null)} />}
     {picker && <QuickPicker key={picker} path={picker === 'files' ? repository?.path : undefined} onClose={() => setPicker(null)}
-      onOpen={path => openDocument({ path, mode: 'file' })} commands={[
+      onOpen={path => void openWorktree(path)} commands={[
         { label: '打开仓库', action: () => void openRepository(), disabled: locked || !desktop },
         { label: '快速打开文件', action: () => setPicker('files'), disabled: locked || !repository },
         { label: '刷新仓库', action: () => void refresh('manual'), disabled: locked || !repository },
@@ -974,6 +1018,7 @@ function Workbench() {
         { label: '新建并切换分支', action: () => { setBranchInput(''); setModal('branch'); }, disabled: locked || !repository?.hasHead },
         { label: '切换主题', action: () => patchPreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' }) },
         { label: '复制仓库路径', action: copyRepositoryPath, disabled: !repository },
+        { label: '默认打开方式', action: () => setModal('openDefaults'), disabled: locked },
         { label: '设置', action: () => setModal('settings'), disabled: locked },
         { label: '自定义快捷键', action: () => setModal('shortcuts') },
         { label: '远程库与凭据', action: () => setModal('remotes'), disabled: locked || !repository },
@@ -991,6 +1036,8 @@ function Workbench() {
     {checkoutPrompt && <CheckoutDialog name={checkoutPrompt.request.name} preview={checkoutPrompt.preview} busy={locked}
       onClose={() => { if (!locked) setCheckoutPrompt(null); }} onConfirm={(strategy) => runCheckout(checkoutPrompt.request, undefined, strategy)} />}
     {modal === 'remotes' && repository && <RemoteManager key={repository.path} repository={repository} busy={locked} run={perform} onClose={() => { if (!locked) setModal(null); }} />}
+    {modal === 'openDefaults' && <OpenDefaultsDialog defaults={preferences.openDefaults} onClose={closeModal}
+      onSave={openDefaults => { patchPreferences({ openDefaults }); setModal(null); }} />}
     {modal === 'settings' && <SettingsDialog project={repository?.path} settings={gitSettings} fontSize={preferences.fontSize} onClose={closeModal}
       onSaved={(value, fontSize) => { setGitSettings(value); patchPreferences({ fontSize }); setModal(null); }} />}
     {modal === 'reflog' && repository && <ReflogDialog repository={repository} locked={locked} perform={perform} onClose={closeModal} />}
@@ -1000,7 +1047,7 @@ function Workbench() {
     {modal === 'tags' && repository && <TagList repository={repository} locked={locked} perform={perform} onClose={closeModal}
       onOpen={(tag) => { setModal(null); browseHistory(`refs/tags/${tag.name}`, `标签 · ${tag.name}`); }} />}
     {modal === 'shortcuts' && <ShortcutsDialog shortcuts={preferences.shortcuts} onSave={(shortcuts) => { patchPreferences({ shortcuts }); setModal(null); }} onClose={() => setModal(null)} />}
-    {modal && modal !== 'manage' && modal !== 'worktrees' && modal !== 'reflog' && modal !== 'remotes' && modal !== 'settings' && modal !== 'tags' && modal !== 'shortcuts' && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
+    {(modal === 'about' || modal === 'branch' || modal === 'clone' || modal === 'init') && <Dialog title={modal === 'clone' ? '克隆远程仓库' : modal === 'init' ? '初始化仓库' : modal === 'branch' ? '新建并切换分支' : '关于 RepoNook'} onClose={closeModal} busy={locked}>
       {gitTask && <div className="git-task-progress"><span className="ellipsis" role="status">{gitTask.output.trimEnd().split('\n').at(-1) || busy}</span><button type="button" onClick={cancelGitTask} disabled={gitTask.cancelling}>{gitTask.cancelling ? '正在取消…' : '取消 Git 任务'}</button></div>}
       {modal === 'about' ? <div className="about-content"><div className="about-brand"><img src={logo} width={36} height={36} alt="" /><h2>RepoNook <small>{version}</small></h2></div><p>管理仓库、审查差异、追踪提交历史。</p><p className="muted">使用系统 Git，兼容现有配置与凭据。</p><div className="about-tech"><span><Settings2 size={14} />{gitVersion}</span></div><button className="primary dialog-ok" onClick={closeModal}>确定</button></div>
         : <form className="dialog-form" onSubmit={submitModal}>

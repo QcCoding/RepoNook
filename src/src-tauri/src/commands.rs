@@ -10,7 +10,6 @@ type RepositoryLocks = Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
 
 #[derive(Clone, Default)]
 pub struct BackendState {
-    recovery: git::RecoverySlot,
     locks: RepositoryLocks,
     pub git_tasks: git::GitTasks,
 }
@@ -82,12 +81,9 @@ pub async fn get_history(
 }
 
 #[tauri::command]
-pub async fn get_outgoing_commits(
-    path: String,
-    revision: Option<String>,
-) -> AppResult<Vec<String>> {
+pub async fn get_commit_sync(path: String, revision: Option<String>) -> AppResult<CommitSync> {
     read_repository(path, move |root| {
-        git::outgoing_commits(root, revision.as_deref())
+        git::commit_sync(root, revision.as_deref())
     })
     .await
 }
@@ -238,6 +234,23 @@ pub async fn get_directory_children(
 }
 
 #[tauri::command]
+pub async fn check_copy_files(path: String, files: Vec<String>) -> AppResult<()> {
+    read_repository(path, move |root| {
+        git::clipboard_paths(root, &files).map(drop)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn copy_files(window: tauri::Window, path: String, files: Vec<String>) -> AppResult<()> {
+    read_repository(path, move |root| {
+        let paths = git::clipboard_paths(root, &files)?;
+        crate::clipboard::write_files(&window, paths)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_changed_files(
     state: State<'_, BackendState>,
     path: String,
@@ -253,6 +266,35 @@ pub async fn read_file(
 ) -> AppResult<FileDiff> {
     with_repository(state.inner().clone(), path, move |root| {
         git::read_worktree_file(root, &file)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_hex_page(path: String, file: String, offset: u64) -> AppResult<git::HexPage> {
+    read_repository(path, move |root| git::read_hex_page(root, &file, offset)).await
+}
+
+#[tauri::command]
+pub async fn file_applications(path: String, file: String) -> AppResult<Vec<git::FileApplication>> {
+    read_repository(path, move |root| git::file_applications(root, &file)).await
+}
+
+#[tauri::command]
+pub async fn extension_applications(extension: String) -> AppResult<Vec<git::FileApplication>> {
+    tauri::async_runtime::spawn_blocking(move || git::extension_applications(&extension))
+        .await
+        .map_err(|error| AppError::new("查询系统应用失败", error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn open_with_application(
+    path: String,
+    file: String,
+    application: git::OpenApplication,
+) -> AppResult<()> {
+    read_repository(path, move |root| {
+        git::open_with_application(root, &file, application)
     })
     .await
 }
@@ -428,26 +470,9 @@ pub async fn discard_files(
     state: State<'_, BackendState>,
     path: String,
     files: Vec<DiscardFile>,
-    backup: Option<bool>,
 ) -> AppResult<ActionResult> {
-    let slot = state.recovery.clone();
     with_repository(state.inner().clone(), path, move |root| {
-        if backup == Some(true) {
-            return git::backup_discard(root, &files, &slot);
-        }
         git::discard_files(root, &files)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn recover_discard(
-    state: State<'_, BackendState>,
-    path: String,
-) -> AppResult<ActionResult> {
-    let slot = state.recovery.clone();
-    with_repository(state.inner().clone(), path, move |root| {
-        git::recover_discard(root, &slot)
     })
     .await
 }

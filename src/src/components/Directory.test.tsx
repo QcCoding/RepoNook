@@ -15,7 +15,7 @@ const ignored = entry('hidden.txt', { ignored: true });
 const repository = { path: 'repo', files: [] } as unknown as Repository;
 const onOpen = vi.fn(); const onToggle = vi.fn();
 const props = { repository, revision: 0, visible: true, locked: false, collapsed: { src: true }, onToggle, onOpen,
-  onHistory: vi.fn(), onCompare: vi.fn(), onIgnore: vi.fn(), onBlame: vi.fn() };
+  onOpenWith: vi.fn(), onHistory: vi.fn(), onCompare: vi.fn(), onIgnore: vi.fn(), onBlame: vi.fn() };
 
 beforeEach(() => {
   vi.resetAllMocks(); directoryChildrenCache.clear();
@@ -84,13 +84,34 @@ describe('directory loading', () => {
 });
 
 describe('directory file search', () => {
-  it('defaults to filename search, hides ignored entries and opens matches from collapsed folders', async () => {
+  it('shows ignored folders and their children with a label by default, and hides them on request', async () => {
+    const cache = entry('cache', { directory: true, expandable: true, ignored: true });
+    vi.mocked(api.directoryChildren).mockImplementation(async (_, directory) =>
+      directory ? [entry('cache/data.bin', { ignored: true })] : [cache, entry('notes.txt')]);
+    const view = render(<Directory {...props} />);
+    const row = await screen.findByText('cache');
+    expect(row.nextElementSibling?.textContent).toBe('已忽略');
+    expect(vi.mocked(api.directoryChildren).mock.calls).toEqual([['repo', '']]);
+    fireEvent.click(row);
+    expect(onToggle).toHaveBeenCalledWith('cache');
+    view.rerender(<Directory {...props} collapsed={{ cache: false }} />);
+    expect((await screen.findByText('data.bin')).nextElementSibling?.textContent).toBe('已忽略');
+    expect(screen.getAllByText('已忽略')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '目录搜索设置' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '显示已忽略项' }));
+    expect(screen.queryByText('cache')).toBeNull();
+    expect(screen.queryByText('data.bin')).toBeNull();
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+  });
+
+  it('lists ignored entries but excludes them from recursive searches by default', async () => {
     render(<Directory {...props} />);
     await screen.findByText('other.txt');
-    expect(screen.queryByText('hidden.txt')).toBeNull();
+    expect(screen.getByText('hidden.txt').nextElementSibling?.textContent).toBe('已忽略');
     expect(api.searchDirectory).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '目录搜索设置' }));
-    expect(screen.getAllByRole('checkbox').every(item => !(item as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '显示已忽略项' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '搜索已忽略项' }).checked).toBe(false);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '中文' } });
@@ -100,6 +121,7 @@ describe('directory file search', () => {
     expect(screen.queryByText('other.txt')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '清空目录搜索' }));
     expect(screen.getByText('other.txt')).toBeTruthy();
+    expect(screen.getByText('hidden.txt')).toBeTruthy();
     expect(screen.queryByText('中文.txt')).toBeNull();
     expect(onToggle).not.toHaveBeenCalled();
   });
@@ -109,7 +131,7 @@ describe('directory file search', () => {
     await screen.findByText('other.txt');
     fireEvent.click(screen.getByRole('button', { name: '目录搜索设置' }));
     for (const checkbox of screen.getAllByRole('checkbox')) fireEvent.click(checkbox);
-    expect(screen.getByText('hidden.txt')).toBeTruthy();
+    expect(screen.queryByText('hidden.txt')).toBeNull();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'needle.*' } });

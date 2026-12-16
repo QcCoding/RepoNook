@@ -65,6 +65,12 @@ pub struct BranchSync {
     pub behind: u32,
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct CommitSync {
+    pub outgoing: Vec<String>,
+    pub incoming: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct BranchDeletionPreview {
     pub tip: String,

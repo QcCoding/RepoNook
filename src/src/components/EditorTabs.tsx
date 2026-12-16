@@ -5,22 +5,25 @@ import { api, asError } from '../lib/api';
 import { retainEqual } from '../lib/local-updates';
 import type { FileDiff, FileSelection, LineHistoryEntry } from '../types';
 import type { DocumentSelection } from './DocumentViewer';
-import type { SaveFile } from './FileEditor';
+import type { FileSession, SaveFile } from './FileEditor';
 import { DiffViewer } from './EditorViews';
 import { ContextMenu } from './ContextMenu';
 
 type Source = { kind: 'diff'; file: FileSelection } | { kind: 'document'; file: DocumentSelection };
 export type EditorTab = Source & {
   id: string; instance: string; pinned: boolean; dirty: boolean; save: RefObject<(() => void) | null>;
+  session?: RefObject<FileSession | null>;
 };
 
 export function createTab(source: Source): EditorTab {
-  const key = source.kind === 'document' ? source.file.mode : [source.file.commit, source.file.staged, source.file.baseline, source.file.originalPath];
-  return { ...source, id: JSON.stringify([source.kind, source.file.path, key]), instance: crypto.randomUUID(), pinned: false, dirty: false, save: createRef() };
+  const hex = source.kind === 'document' && source.file.view === 'hex';
+  const key = source.kind === 'document' ? hex ? 'hex' : source.file.mode : [source.file.commit, source.file.staged, source.file.baseline, source.file.originalPath];
+  return { ...source, id: JSON.stringify([source.kind, source.file.path, key]), instance: crypto.randomUUID(), pinned: false, dirty: false, save: createRef(),
+    session: key === 'file' ? createRef<FileSession>() : undefined };
 }
 
 export function editorLabel(tab: EditorTab) {
-  const prefix = tab.kind === 'document' ? tab.file.mode === 'blame' ? '批注' : '文件'
+  const prefix = tab.kind === 'document' ? tab.file.mode === 'blame' ? '批注' : tab.file.view === 'hex' ? 'HEX' : '文件'
     : tab.file.commit?.slice(0, 8) || (tab.file.staged ? '暂存区' : tab.file.baseline ? 'HEAD' : '工作区');
   return prefix + ' · ' + tab.file.path;
 }
@@ -54,7 +57,7 @@ export function EditorTabs({ tabs, selected, locked, select, update, close }: {
         onContextMenu={e => { e.preventDefault(); setMenu({ id: tab.id, x: e.clientX, y: e.clientY }); }}>
         <button role="tab" aria-selected={isActive} title={label} onClick={() => select(tab)} onDoubleClick={() => pin(tab)}>
           {tab.pinned ? <Pin size={13}/> : <Icon size={14}/>}
-          <span className="ellipsis">{tab.kind === 'document' && tab.file.mode === 'blame' ? '批注 · ' : ''}{fileName(tab.file.path)}{tab.dirty && ' •'}</span>
+          <span className="ellipsis">{tab.kind === 'document' && tab.file.mode === 'blame' ? '批注 · ' : tab.kind === 'document' && tab.file.view === 'hex' ? 'HEX · ' : ''}{fileName(tab.file.path)}{tab.dirty && ' •'}</span>
         </button>
         {!tab.pinned && <button className="tab-close" aria-label={tab.kind === 'diff' ? '关闭差异标签' : '关闭文件内容或批注标签'} title={'关闭 ' + label} disabled={locked} onClick={() => close([tab])}><X size={12}/></button>}
       </div>;

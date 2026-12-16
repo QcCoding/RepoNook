@@ -6,8 +6,7 @@ import { ChevronDown, ChevronRight, FileCode2, Folder, FolderGit2, Search, Setti
 import { api, asError } from '../lib/api';
 import type { DirectoryEntry, DirectorySearchResult, Repository } from '../types';
 import { fileCode } from '../lib/display';
-import { ContextMenu } from './ContextMenu';
-import type { ContextState } from './ContextMenu';
+import { FileContextMenu, type FileContextState } from './FileContextMenu';
 
 const rowHeight = 28;
 const overscan = 12;
@@ -18,19 +17,21 @@ type DirectoryRow =
 interface Props {
   repository: Repository; revision: number; visible: boolean; locked: boolean; collapsed: Record<string, boolean>;
   onToggle: (path: string) => void; onOpen: (entry: DirectoryEntry) => void;
+  onOpenWith: (file: string) => void;
   onHistory: (entry: DirectoryEntry) => void; onCompare: (entry: DirectoryEntry) => void;
   onIgnore: (entry: DirectoryEntry) => void; onBlame: (entry: DirectoryEntry) => void;
 }
 
-export function Directory({ repository, revision, visible, locked, collapsed, onToggle, onOpen, onHistory, onCompare, onIgnore, onBlame }: Props) {
+export function Directory({ repository, revision, visible, locked, collapsed, onToggle, onOpen, onOpenWith, onHistory, onCompare, onIgnore, onBlame }: Props) {
   const localRevision = useContext(LocalUpdateContext);
-  const [context, setContext] = useState<ContextState | null>(null);
+  const [context, setContext] = useState<FileContextState | null>(null);
   const [selected, setSelected] = useState('');
   const [children, setChildren] = useState<Map<string, DirectoryEntry[]> | null>(() => {
     const root = directoryChildrenCache.peek(directoryCacheKey(repository.path, ''));
     return root ? new Map([['', root]]) : null;
   });
   const [query, setQuery] = useState('');
+  const [showIgnored, setShowIgnored] = useState(true);
   const [options, setOptions] = useState({ includeIgnored: false, searchContent: false, regex: false });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settings = useRef<HTMLDivElement>(null);
@@ -83,6 +84,8 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
   };
   const readError = (message: string) => <p className="panel-hint" role="alert"><span title={message}>{message}</span> <button className="text-button" onClick={() => setRetry((value) => value + 1)}>重试</button></p>;
   const expanded = query ? !searchCollapsed[''] : collapsed[''] !== true;
+  // Listing one level is cheap. Recursive searches should only scan ignored trees on request.
+  const includeIgnored = query ? options.includeIgnored : showIgnored;
   const { rows, wanted } = useMemo(() => {
     const rows: DirectoryRow[] = [];
     const directories: string[] = [];
@@ -91,7 +94,7 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
       if (error) rows.push({ parent: directory, depth, error });
       const children = displayedChildren?.get(directory);
       if (!children) return;
-      const entries = options.includeIgnored ? children : children.filter(entry => !entry.ignored);
+      const entries = includeIgnored ? children : children.filter(entry => !entry.ignored);
       if (!entries.length && !error) rows.push({ parent: directory, depth });
       entries.forEach((item, index) => {
         const open = item.expandable && (query ? !searchCollapsed[item.path] : collapsed[item.path] === false);
@@ -101,7 +104,7 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     };
     if (expanded) visit('', 1);
     return { rows, wanted: JSON.stringify(directories) };
-  }, [expanded, displayedChildren, query, options.includeIgnored, searchCollapsed, collapsed, errors]);
+  }, [expanded, displayedChildren, query, includeIgnored, searchCollapsed, collapsed, errors]);
   // The open tree can outgrow the shared LRU. A sibling expansion must not re-read evicted rows.
   const loaded = useRef(new Set<string>());
   useEffect(() => { loaded.current.clear(); }, [repository.path, revision, retry, localRevision, visible, locked, query]);
@@ -176,7 +179,9 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
         disabled={locked} onContextMenu={(event) => menu(event, entry)} onClick={() => { if (entry.expandable) toggle(entry.path); else if (!entry.directory) { setSelected(entry.path); onOpen(entry); } }}
         onKeyDown={(event) => { if (entry.expandable && (event.key === 'ArrowLeft' && expanded || event.key === 'ArrowRight' && !expanded)) { event.preventDefault(); toggle(entry.path); } }}>
         {entry.expandable ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : <span className="tree-arrow-spacer" />}
-        {entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}<span className={`ellipsis ${status ? `directory-status status-${status}` : ''}`}>{entry.name}</span>{entry.ignored && !status ? <span className="directory-ignored-label">已忽略</span> : <span className={`file-status status-${status}`}>{status}</span>}
+        {entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}<span className={`ellipsis ${status ? `directory-status status-${status}` : ''}`}>{entry.name}</span>
+        {entry.ignored && <span className="directory-ignored-label">已忽略</span>}
+        {!!status && <span className={`file-status status-${status}`}>{status}</span>}
       </button>
     </div>;
   };
@@ -184,7 +189,13 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     event.preventDefault(); event.stopPropagation();
     if (locked) return;
     setSelected(entry.path);
-    setContext({ x: event.clientX, y: event.clientY, items: [
+    setContext({ x: event.clientX, y: event.clientY, files: [entry.path], items: copy => [
+      ...(!entry.directory ? [
+        { label: '打开', action: () => onOpen(entry) },
+        { label: '打开方式', action: () => onOpenWith(entry.path) },
+      ] : []),
+      copy,
+      { label: '-' },
       { label: '查看历史记录', disabled: !entry.committed && !entry.tracked, action: () => onHistory(entry) },
       { label: '与未修改版本比较', disabled: !entry.canCompare, hint: entry.canCompare ? '与 HEAD 比较，包含暂存和未暂存更改' : '仅新增或修改的普通文件可用', action: () => onCompare(entry) },
       { label: '-' },
@@ -197,7 +208,10 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
     <div className="directory-search"><label className="search-field"><Search size={14} /><input aria-label="搜索目录文件" placeholder={options.searchContent ? '搜索文件名或内容…' : '搜索文件名…'} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }} />
       {query && <button className="icon-button" aria-label="清空目录搜索" onClick={() => setQuery('')}><X size={13} /></button>}</label>
       <div className="directory-settings" ref={settings}><button ref={settingsButton} className="icon-button" aria-label="目录搜索设置" title="目录搜索设置" aria-haspopup="dialog" aria-expanded={settingsOpen} disabled={locked} onClick={() => setSettingsOpen(!settingsOpen)}><Settings2 size={15} /></button>
-        {settingsOpen && <div className="directory-settings-popover" role="dialog" aria-label="目录搜索设置">{([['includeIgnored', '包含忽略'], ['searchContent', '搜索内容'], ['regex', '正则匹配']] as const).map(([key, label]) => <label key={key}><input type="checkbox" checked={options[key]} onChange={event => setOptions(previous => ({ ...previous, [key]: event.target.checked }))} />{label}</label>)}</div>}
+        {settingsOpen && <div className="directory-settings-popover" role="dialog" aria-label="目录搜索设置">
+          <label><input type="checkbox" checked={showIgnored} onChange={event => setShowIgnored(event.target.checked)} />显示已忽略项</label>
+          {([['includeIgnored', '搜索已忽略项'], ['searchContent', '搜索内容'], ['regex', '正则匹配']] as const).map(([key, label]) => <label key={key}><input type="checkbox" checked={options[key]} onChange={event => setOptions(previous => ({ ...previous, [key]: event.target.checked }))} />{label}</label>)}
+        </div>}
       </div>
     </div>
     {query && !currentResult ? <p className="panel-hint" role="status">正在搜索文件…</p> : query && currentResult?.error ? readError(currentResult.error) : query && !currentResult?.result?.entries.length ? <p className="panel-hint" role="status">没有匹配的文件。</p> :
@@ -211,6 +225,6 @@ export function Directory({ repository, revision, visible, locked, collapsed, on
       </div>}
     </div></div>}
     {query && currentResult?.result?.incomplete && <p className="panel-hint" role="status">部分目录或文件无法完整读取，搜索结果可能不完整。</p>}
-    {visible && context && <ContextMenu state={context} onClose={close} />}
+    {visible && context && <FileContextMenu root={repository.path} state={context} onClose={close} />}
   </div></>;
 }

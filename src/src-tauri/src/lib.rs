@@ -1,3 +1,4 @@
+mod clipboard;
 mod commands;
 mod credentials;
 mod git;
@@ -66,7 +67,7 @@ pub fn run() {
             commands::detect_git,
             commands::get_repository,
             commands::get_history,
-            commands::get_outgoing_commits,
+            commands::get_commit_sync,
             commands::get_tags,
             commands::merged_branches,
             commands::get_worktrees,
@@ -79,8 +80,14 @@ pub fn run() {
             commands::get_directory,
             commands::search_directory,
             commands::get_directory_children,
+            commands::check_copy_files,
+            commands::copy_files,
             commands::get_changed_files,
             commands::read_file,
+            commands::read_hex_page,
+            commands::file_applications,
+            commands::extension_applications,
+            commands::open_with_application,
             commands::save_worktree_file,
             commands::read_file_preview,
             commands::get_file_history,
@@ -95,7 +102,6 @@ pub fn run() {
             commands::stage_files,
             commands::preview_discard,
             commands::discard_files,
-            commands::recover_discard,
             commands::apply_diff_hunk,
             commands::commit_changes,
             commands::branch_operation,

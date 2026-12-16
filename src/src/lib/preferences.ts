@@ -1,9 +1,10 @@
 import type { Preferences } from '../types';
+import { readOpenDefaults } from './file-preview';
 import { defaultShortcuts, readShortcuts } from './shortcuts';
 
 const KEY = 'reponook.preferences.v1';
 export const defaultPreferences: Preferences = {
-  projects: {}, pinned: [],
+  projects: {}, pinned: [], openDefaults: {},
   recent: [], lastRepositoryPath: null, theme: 'dark', leftWidth: 232, rightWidth: 360, outputHeight: 240, showOutput: true,
   fontSize: 13, compactChanges: true, collapsedSections: { remote: true }, collapsedBranches: {}, collapsedFiles: {},
   conflictLayout: 'mixed',
@@ -20,6 +21,7 @@ export function readPreferences(): Preferences {
     return {
       ...defaultPreferences,
       projects: projectSettings(saved.projects),
+      openDefaults: readOpenDefaults(saved.openDefaults),
       pinned: strings(saved.pinned),
       recent,
       lastRepositoryPath: typeof saved.lastRepositoryPath === 'string' && saved.lastRepositoryPath
@@ -45,8 +47,6 @@ function projectSettings(raw: Preferences['projects'] | undefined): Preferences[
   if (!raw || typeof raw !== 'object') return {};
   return Object.fromEntries(Object.entries(raw).filter(([, v]) => v && typeof v === 'object').map(([path, v]) => [path, {
     remote: typeof v.remote === 'string' ? v.remote : undefined,
-    template: typeof v.template === 'string' ? v.template : undefined,
-    stagedOnly: v.stagedOnly === true,
     favoriteBranches: strings(v.favoriteBranches), recentBranches: strings(v.recentBranches),
     leftWidth: clamp(v.leftWidth, 180, 360, 232), rightWidth: clamp(v.rightWidth, 260, 560, 360),
     outputHeight: clamp(v.outputHeight, 90, 500, 240),
